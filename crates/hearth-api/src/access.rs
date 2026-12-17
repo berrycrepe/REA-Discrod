@@ -1,0 +1,131 @@
+//! The bridge between the database and the pure resolver. RECON_SPEC.md §12.3.
+//!
+//! `hearth_domain::authz::resolve` deliberately knows nothing about storage. This module is
+//! the only place that gathers its inputs, so there is exactly one answer to "where do
+//! capabilities come from" and one place to audit when the answer looks wrong.
+//!
+//! Every function here returns `not_found` rather than a denial when the actor cannot see the
+//! thing at all (§12.6). That is not politeness: distinguishing "forbidden" from "absent"
+//! tells an outsider that a space or room exists, which is exactly the disclosure a private
+//! room is supposed to prevent.
+
+use hearth_domain::authz::{self, ChannelCtx, ChannelShape};
+use hearth_domain::caps::Caps;
+use hearth_domain::ids::{AccountId, ChannelId, SpaceId};
+use hearth_domain::ErrorCode;
+use hearth_store::channel::ChannelRow;
+
+use crate::error::{ApiError, ApiResult};
+use crate::state::AppState;
+
+/// A resolved channel access decision, carrying the facts the handler still needs.
+#[derive(Debug, Clone)]
+pub struct ChannelAccess {
+    pub channel: ChannelRow,
+    pub space_id: SpaceId,
+    pub caps: Caps,
+    pub is_owner: bool,
+}
+
+/// Resolves what `actor` may do in a space, with no channel in play.
+///
+/// Used for space-level operations (rename, member list). The channel-shaped context is
+/// filled in as a room so steps 0–5 run unchanged; there is no separate space-level
+/// resolver to keep in step with this one.
+pub async fn space_caps(
+    state: &AppState,
+    space_id: SpaceId,
+    actor: AccountId,
+) -> ApiResult<(Caps, bool)> {
+    let facts = hearth_store::space::member_facts(&state.db, space_id, actor)
+        .await?
+        // No such space, or soft-deleted. Indistinguishable from "not visible to you", by
+        // design.
+        .ok_or_else(|| ApiError::code(ErrorCode::NotFound))?;
+
+    let ctx = ChannelCtx {
+        actor,
+        space_owner: facts.owner_id,
+        is_banned: facts.is_banned,
+        is_member: facts.is_member,
+        base_caps: facts.base_caps,
+        role_caps: facts.role_caps,
+        muted_until: facts.muted_until,
+        shape: ChannelShape::Room,
+        grants: &[],
+    };
+    let caps = authz::resolve(&ctx, state.clock.now()).map_err(gate_to_error)?;
+    Ok((caps, actor == facts.owner_id))
+}
+
+/// Resolves what `actor` may do in a channel.
+pub async fn channel_access(
+    state: &AppState,
+    channel_id: ChannelId,
+    actor: AccountId,
+) -> ApiResult<ChannelAccess> {
+    let channel = hearth_store::channel::find_channel(&state.db, channel_id)
+        .await?
+        .ok_or_else(|| ApiError::code(ErrorCode::NotFound))?;
+
+    // Phase 2 creates only rooms. Threads and chats arrive in Phase 5; refusing them here
+    // rather than guessing a shape means an unfinished path fails loudly instead of
+    // resolving under the wrong rules.
+    let space_id = match channel.kind.as_str() {
+        "room" => channel
+            .space_id
+            .ok_or_else(|| ApiError::code(ErrorCode::Internal))?,
+        _ => return Err(ApiError::code(ErrorCode::NotFound)),
+    };
+
+    let facts = hearth_store::space::member_facts(&state.db, space_id, actor)
+        .await?
+        .ok_or_else(|| ApiError::code(ErrorCode::NotFound))?;
+
+    let ctx = ChannelCtx {
+        actor,
+        space_owner: facts.owner_id,
+        is_banned: facts.is_banned,
+        is_member: facts.is_member,
+        base_caps: facts.base_caps,
+        role_caps: facts.role_caps,
+        muted_until: facts.muted_until,
+        shape: ChannelShape::Room,
+        // Phase 4 populates these. `authz::grants_are_not_yet_applied` fails when it does.
+        grants: &[],
+    };
+    let caps = authz::resolve(&ctx, state.clock.now()).map_err(gate_to_error)?;
+
+    Ok(ChannelAccess {
+        channel,
+        space_id,
+        caps,
+        is_owner: actor == facts.owner_id,
+    })
+}
+
+/// Requires a capability, or fails with the right code.
+pub fn require(caps: Caps, needed: Caps) -> ApiResult<()> {
+    if caps.contains(needed) {
+        Ok(())
+    } else {
+        Err(ApiError::new(
+            hearth_domain::DomainError::new(ErrorCode::CapDenied)
+                .with_detail("capability", needed.first_name().unwrap_or("unknown")),
+        ))
+    }
+}
+
+/// Turns a hard gate into a response, honouring §12.6.
+///
+/// A ban is reported as a ban because the account already knows it is banned and hiding it
+/// only produces a confusing "not found" for a space they were reading yesterday. Every other
+/// gate becomes `not_found` with no detail.
+fn gate_to_error(gate: authz::Gate) -> ApiError {
+    let err = hearth_domain::DomainError::new(gate.code());
+    ApiError::new(if gate.is_disclosable() {
+        err.with_message("You can't access this space.")
+    } else {
+        err.redact_existence()
+    })
+}

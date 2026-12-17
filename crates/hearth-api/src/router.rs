@@ -41,7 +41,9 @@ pub fn build(state: AppState, cfg: &Config, metrics: Option<PrometheusHandle>) -
     };
 
     // Versioned surface.
-    let v1 = Router::new().merge(crate::auth::routes());
+    let v1 = Router::new()
+        .merge(crate::auth::routes())
+        .merge(crate::spaces::routes());
 
     Router::new()
         .merge(ops)

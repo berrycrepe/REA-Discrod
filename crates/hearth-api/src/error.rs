@@ -74,6 +74,9 @@ impl From<hearth_store::StoreError> for ApiError {
             | hearth_store::StoreError::Database(hearth_store::sqlx::Error::PoolClosed) => {
                 ErrorCode::UpstreamUnavailable
             }
+            // An expected outcome, not a fault: logging it at `error` would fill the log with
+            // ordinary 404s and bury the faults that matter.
+            hearth_store::StoreError::NotFound => return Self::code(ErrorCode::NotFound),
             _ => ErrorCode::Internal,
         };
         tracing::error!(error = %err, "store failure");

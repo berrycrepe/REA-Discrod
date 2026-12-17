@@ -1,0 +1,243 @@
+//! Shared integration-test harness.
+//!
+//! Skipped unless `HEARTH_TEST_DATABASE_URL` is set. **The named database is written to** —
+//! point it at a throwaway. Tests use unique handles and their own spaces, so they run
+//! concurrently against one database without a mutex.
+
+// This module is compiled separately into each integration-test binary, and each one uses a
+// different subset of it. `dead_code` and `unreachable_pub` therefore fire on items that are
+// very much used — just not by the binary currently being compiled.
+#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic, dead_code, unreachable_pub)]
+
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use http_body_util::BodyExt;
+use tower::ServiceExt;
+
+pub struct Harness {
+    pub app: axum::Router,
+    pub pool: hearth_store::PgPool,
+    pub clock: Arc<hearth_testkit::FakeClock>,
+    pub vault: Arc<hearth_domain::auth::vault::VaultKey>,
+}
+
+pub async fn harness() -> Option<Harness> {
+    let url = std::env::var("HEARTH_TEST_DATABASE_URL").ok()?;
+    let pool = hearth_store::connect(&hearth_store::PoolConfig::new(&url))
+        .await
+        .expect("connect");
+    hearth_store::migrate(&pool).await.expect("migrate");
+
+    let clock = Arc::new(hearth_testkit::FakeClock::new());
+    let keys = Arc::new(hearth_domain::auth::token::SigningKey::generate().expect("keygen"));
+    let vault = Arc::new(hearth_domain::auth::vault::VaultKey::generate());
+    let cfg = hearth_api::Config {
+        bind: ([127, 0, 0, 1], 0).into(),
+        database_url: url,
+        database_max_connections: 8,
+        migrate_on_start: false,
+        request_timeout_ms: 30_000,
+        max_concurrency: 64,
+        log_filter: "off".to_owned(),
+        log_json: false,
+        jwt_private_key_pem: None,
+        jwt_public_key_pem: None,
+        vault_key_base64: None,
+        insecure_fast_hashing: true,
+    };
+    let state = hearth_api::AppState::new(
+        pool.clone(),
+        Arc::new(hearth_bus::MemoryBus::new()),
+        clock.clone(),
+        keys,
+        vault.clone(),
+        cfg.password_policy(),
+    );
+    Some(Harness {
+        app: hearth_api::router::build(state, &cfg, None),
+        pool,
+        clock,
+        vault,
+    })
+}
+
+#[macro_export]
+macro_rules! harness_or_skip {
+    () => {
+        match $crate::common::harness().await {
+            Some(h) => h,
+            None => {
+                eprintln!("skipped: HEARTH_TEST_DATABASE_URL not set");
+                return;
+            }
+        }
+    };
+}
+
+/// An authenticated test account.
+#[derive(Debug, Clone)]
+pub struct Actor {
+    pub handle: String,
+    pub account_id: String,
+    pub access: String,
+    pub refresh: String,
+}
+
+pub const TEST_PASSWORD: &str = "correct-horse-battery-staple";
+
+impl Harness {
+    pub async fn send(&self, req: Request<Body>) -> (StatusCode, serde_json::Value) {
+        let res = self.app.clone().oneshot(req).await.expect("response");
+        let status = res.status();
+        let bytes = res.into_body().collect().await.expect("body").to_bytes();
+        let json = if bytes.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null)
+        };
+        (status, json)
+    }
+
+    pub async fn req(
+        &self,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        body: Option<serde_json::Value>,
+        extra: &[(&str, &str)],
+    ) -> (StatusCode, serde_json::Value) {
+        let mut builder = Request::builder().method(method).uri(path);
+        if let Some(token) = token {
+            builder = builder.header("authorization", format!("Bearer {token}"));
+        }
+        for (k, v) in extra {
+            builder = builder.header(*k, *v);
+        }
+        let req = match body {
+            Some(b) => builder
+                .header("content-type", "application/json")
+                .body(Body::from(b.to_string()))
+                .expect("req"),
+            None => builder.body(Body::empty()).expect("req"),
+        };
+        self.send(req).await
+    }
+
+    pub async fn get(&self, path: &str, token: &str) -> (StatusCode, serde_json::Value) {
+        self.req("GET", path, Some(token), None, &[]).await
+    }
+
+    pub async fn post(
+        &self,
+        path: &str,
+        token: &str,
+        body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        self.req("POST", path, Some(token), Some(body), &[]).await
+    }
+
+    pub async fn patch(
+        &self,
+        path: &str,
+        token: &str,
+        body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        self.req("PATCH", path, Some(token), Some(body), &[]).await
+    }
+
+    pub async fn del(&self, path: &str, token: &str) -> (StatusCode, serde_json::Value) {
+        self.req("DELETE", path, Some(token), None, &[]).await
+    }
+
+    /// Registers a fresh account.
+    pub async fn actor(&self, tag: &str) -> Actor {
+        let handle = unique_handle(tag);
+        let (status, body) = self
+            .req(
+                "POST",
+                "/v1/auth/register",
+                None,
+                Some(serde_json::json!({
+                    "handle": handle,
+                    "password": TEST_PASSWORD,
+                    "display_name": "Test Account",
+                })),
+                &[],
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "register failed: {body}");
+        Actor {
+            handle,
+            account_id: body["account_id"].as_str().expect("id").to_owned(),
+            access: body["access_token"].as_str().expect("token").to_owned(),
+            refresh: body["refresh_token"].as_str().expect("token").to_owned(),
+        }
+    }
+
+    /// Creates a space owned by `actor` and returns its id.
+    pub async fn space(&self, actor: &Actor, name: &str) -> String {
+        let (status, body) = self
+            .post(
+                "/v1/spaces",
+                &actor.access,
+                serde_json::json!({ "name": name }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        body["id"].as_str().expect("id").to_owned()
+    }
+
+    /// Creates a room in `space_id` and returns its id.
+    pub async fn room(&self, actor: &Actor, space_id: &str, name: &str) -> String {
+        let (status, body) = self
+            .post(
+                &format!("/v1/spaces/{space_id}/rooms"),
+                &actor.access,
+                serde_json::json!({ "name": name }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        body["id"].as_str().expect("id").to_owned()
+    }
+
+    /// Posts a message, generating a fresh idempotency key.
+    pub async fn say(
+        &self,
+        actor: &Actor,
+        room_id: &str,
+        body: &str,
+    ) -> (StatusCode, serde_json::Value) {
+        let key = uuid::Uuid::now_v7().to_string();
+        self.say_with_key(actor, room_id, body, &key).await
+    }
+
+    pub async fn say_with_key(
+        &self,
+        actor: &Actor,
+        room_id: &str,
+        body: &str,
+        key: &str,
+    ) -> (StatusCode, serde_json::Value) {
+        self.req(
+            "POST",
+            &format!("/v1/channels/{room_id}/posts"),
+            Some(&actor.access),
+            Some(serde_json::json!({ "body": body })),
+            &[("idempotency-key", key)],
+        )
+        .await
+    }
+}
+
+/// A handle no other test will produce.
+///
+/// Uses v4, not v7. A v7 UUID's leading 48 bits are a millisecond timestamp, so slicing its
+/// first hex characters yields the *same* string for everything created in the same
+/// millisecond — which, with tests running in parallel, is most of them. v4 is random
+/// throughout, which is what this needs.
+pub fn unique_handle(tag: &str) -> String {
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    format!("{tag}{}", &id[..16])
+}

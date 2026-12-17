@@ -13,6 +13,7 @@
 #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used, clippy::panic))]
 
 pub mod auth;
+pub mod authz;
 pub mod caps;
 pub mod clock;
 pub mod error;

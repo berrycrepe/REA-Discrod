@@ -5,12 +5,14 @@
 
 #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used, clippy::panic))]
 
+pub mod access;
 pub mod auth;
 pub mod config;
 pub mod error;
 pub mod health;
 pub mod observability;
 pub mod router;
+pub mod spaces;
 pub mod state;
 
 pub use config::Config;

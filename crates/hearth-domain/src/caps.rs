@@ -258,6 +258,36 @@ impl Caps {
     }
 
     /// Iterates the capabilities present, as canonical names.
+    /// What a space's base (everyone) role gets when a space is created.
+    ///
+    /// Chosen so a brand-new space is usable by whoever joins it without any role
+    /// configuration: read, post, edit and delete your own, react, attach, and use threads.
+    /// Deliberately excludes every moderation capability and `SPACE_ADMIN` — a space that
+    /// hands moderation to everyone by default is a space whose owner has to notice and undo
+    /// it, and most never will.
+    pub const BASE_DEFAULT: Self = Self(
+        Self::CH_VIEW.0
+            | Self::CH_HISTORY.0
+            | Self::CH_POST.0
+            | Self::CH_POST_EDIT_OWN.0
+            | Self::CH_POST_DELETE_OWN.0
+            | Self::CH_MARK_ADD.0
+            | Self::CH_MARK_JOIN.0
+            | Self::CH_ATTACH.0
+            | Self::CH_EMBED.0
+            | Self::CH_THREAD_CREATE.0
+            | Self::CH_POST_THREAD.0,
+    );
+
+    /// The name of the lowest set bit, for error detail.
+    ///
+    /// Capability checks are nearly always for a single capability, so this names it without
+    /// the caller having to collect an iterator. Returns `None` for [`Caps::NONE`].
+    #[must_use]
+    pub fn first_name(self) -> Option<&'static str> {
+        self.names().next()
+    }
+
     pub fn names(self) -> impl Iterator<Item = &'static str> {
         Self::DEFINED
             .iter()
@@ -285,6 +315,25 @@ impl std::ops::BitOr for Caps {
 impl std::ops::BitOrAssign for Caps {
     fn bitor_assign(&mut self, rhs: Self) {
         *self = self.union(rhs);
+    }
+}
+
+impl std::ops::BitAndAssign for Caps {
+    fn bitand_assign(&mut self, rhs: Self) {
+        *self = *self & rhs;
+    }
+}
+
+/// Complement **within the defined capability space**, not within `u64`.
+///
+/// A plain bitwise `!` would set every reserved bit (48..=63), producing a value this type
+/// forbids and that `to_i64` would have to reject. `!x` here means `ALL - x`, which is what
+/// every call site actually wants: "everything except these".
+impl std::ops::Not for Caps {
+    type Output = Self;
+
+    fn not(self) -> Self {
+        Self(Self::ALL.0 & !self.0)
     }
 }
 
@@ -420,6 +469,63 @@ mod tests {
         assert_eq!(Caps::WHILE_MUTED, Caps::CH_VIEW | Caps::CH_HISTORY);
         // Everything implied by losing CH_POST is itself channel-scoped.
         assert!(Caps::CHANNEL_SCOPED.contains(Caps::IMPLIED_BY_POST));
+    }
+
+    #[test]
+    fn the_base_default_grants_no_authority() {
+        // A default that hands out moderation is a default nobody audits.
+        for forbidden in [
+            Caps::SPACE_ADMIN,
+            Caps::SPACE_EDIT,
+            Caps::CH_POST_DELETE_ANY,
+            Caps::CH_PIN,
+            Caps::CH_MENTION_BROADCAST,
+            Caps::CH_SLOWMODE_BYPASS,
+        ] {
+            assert!(
+                !Caps::BASE_DEFAULT.contains(forbidden),
+                "{forbidden:?} must not be granted to everyone by default"
+            );
+        }
+        // But it must be usable: view, history and post at minimum.
+        assert!(Caps::BASE_DEFAULT.contains(Caps::CH_VIEW | Caps::CH_HISTORY | Caps::CH_POST));
+        assert_eq!(Caps::BASE_DEFAULT & Caps::RESERVED, Caps::NONE);
+    }
+
+    #[test]
+    fn not_complements_within_all_and_never_sets_reserved_bits() {
+        // The reason `Not` is not a plain bitwise complement: reserved bits must stay clear
+        // so the value is still storable.
+        assert_eq!(!Caps::NONE, Caps::ALL);
+        assert_eq!(!Caps::ALL, Caps::NONE);
+        assert_eq!(Caps::ALL & !Caps::CH_POST, Caps::ALL - Caps::CH_POST);
+        for caps in [Caps::NONE, Caps::ALL, Caps::CH_VIEW, Caps::SPACE_ADMIN] {
+            let complement = !caps;
+            assert_eq!(
+                complement & Caps::RESERVED,
+                Caps::NONE,
+                "complement of {caps:?} set a reserved bit"
+            );
+            assert!(
+                complement.to_i64() >= 0,
+                "complement of {caps:?} is unstorable"
+            );
+            assert_eq!(!complement, caps, "double complement must round-trip");
+        }
+    }
+
+    #[test]
+    fn bitand_assign_matches_bitand() {
+        let mut caps = Caps::ALL;
+        caps &= Caps::WHILE_MUTED;
+        assert_eq!(caps, Caps::ALL & Caps::WHILE_MUTED);
+    }
+
+    #[test]
+    fn first_name_names_the_lowest_set_bit() {
+        assert_eq!(Caps::CH_POST.first_name(), Some("CH_POST"));
+        assert_eq!(Caps::NONE.first_name(), None);
+        assert_eq!(Caps::ALL.first_name(), Caps::ALL.names().next());
     }
 
     #[test]

@@ -181,9 +181,12 @@ async fn challenge_for(h: &Harness, handle: &str) -> String {
 }
 
 /// Unique per call, so tests share one database without colliding or needing a mutex.
+///
+/// v4, not v7: a v7 UUID's leading 48 bits are a millisecond timestamp, so its first hex
+/// characters are identical for everything created in the same millisecond.
 fn unique_handle(tag: &str) -> String {
-    let id = uuid::Uuid::now_v7().simple().to_string();
-    format!("{tag}{}", &id[..12])
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    format!("{tag}{}", &id[..16])
 }
 
 // ---------------------------------------------------------------- registration & sign-in

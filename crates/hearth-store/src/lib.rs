@@ -5,8 +5,12 @@
 
 #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used, clippy::panic))]
 
+pub mod channel;
 pub mod identity;
+pub mod outbox;
+pub mod post;
 pub mod profile;
+pub mod space;
 
 use std::time::Duration;
 
@@ -30,6 +34,12 @@ pub enum StoreError {
     Database(#[from] sqlx::Error),
     #[error("migration: {0}")]
     Migration(#[from] sqlx::migrate::MigrateError),
+    /// The row an operation targets does not exist, or has been soft-deleted.
+    ///
+    /// Distinct from `Database`: this is an ordinary, expected outcome that the API turns
+    /// into a 404, not a fault to be logged and hidden behind a 500.
+    #[error("not found")]
+    NotFound,
 }
 
 /// Pool configuration.

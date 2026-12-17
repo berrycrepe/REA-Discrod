@@ -73,7 +73,35 @@ Migrations run at startup unless `HEARTH_MIGRATE_ON_START=false`.
 | `DELETE /v1/auth/sessions/:id` | Revoke one of your own sessions. |
 | `GET /v1/me` | Your account and profile. |
 | `PATCH /v1/me/profile` | Partial profile update; explicit `null` clears a field. |
+| `GET /v1/me/spaces` | Spaces you belong to, each with your capabilities. |
+| `POST /v1/spaces` | Create a space. You become owner, member and hold every capability. |
+| `GET / PATCH / DELETE /v1/spaces/:id` | Read, edit (needs `SPACE_EDIT`), delete (owner only). |
+| `POST /v1/spaces/:id/join` | Join an `open` space. Other gates are refused until invites exist. |
+| `GET /v1/spaces/:id/members` | Member list. |
+| `DELETE /v1/spaces/:id/members/:aid` | Leave, or remove someone (needs `SPACE_ADMIN`). |
+| `POST / DELETE /v1/spaces/:id/bans[/:aid]` | Ban and unban. A ban also ends the membership. |
+| `POST / GET /v1/spaces/:id/shelves` | Room categories. One level, no nesting (§8.6 D1). |
+| `POST / GET /v1/spaces/:id/rooms` | Create and list rooms. |
+| `GET / PATCH / DELETE /v1/channels/:id` | Read and manage one channel. |
+| `GET /v1/channels/:id/posts` | `?before=<seq>` or `?around=<seq>`, `&limit=`. Never offset-paginated. |
+| `POST /v1/channels/:id/posts` | Post. **`Idempotency-Key` header required.** |
+| `PATCH / DELETE /v1/posts/:id` | Edit your own; delete your own or, with the capability, anyone's. |
 | anything else | 404 in the documented error envelope (spec §10.2). |
+
+### Authorization
+
+Capabilities resolve through one pure function, `hearth_domain::authz::resolve`, which takes a
+context struct and performs no I/O. `hearth-api`'s `access` module is the only place that
+gathers its inputs. Channel grants (§12.3 step 3) are **not yet applied** — Phase 4 — so a
+space's base role and any assigned roles are the whole story for now.
+
+Two rules worth knowing before reading the code:
+
+- Not being able to see something returns `not_found`, never `cap_denied`. A denial would
+  confirm the thing exists, which is the disclosure a private room prevents (§12.6). A ban is
+  the single exception: the account already knows.
+- `SPACE_ADMIN` grants every capability but does **not** bypass channel grants; only the owner
+  does. That is a deliberate divergence from the documented precedent, argued in §12.3.
 
 ### Keys
 
