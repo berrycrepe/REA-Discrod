@@ -1,0 +1,2094 @@
+# RECON_SPEC.md — "Hearth"
+
+An independent chat and community application. Original branding, original data model,
+original UI. Discord is referenced only as a source of *publicly documented* behavior and
+(pending) *publicly visible* behavior observed in a first-party test account.
+
+- **Status:** Draft 1 — recon framework + proposed design. **Not approved. No application code written.**
+- **Date:** 2026-12-06
+- **Target language/stack:** Rust (server), details in §9–§15
+
+---
+
+## 0. Scope, method, and evidence rules
+
+### 0.1 What this document is
+
+Two halves:
+
+1. **§1–§7 — Recon.** A structured record of the visible flows and states of a mature
+   community-chat product, used only to understand *the problem space* (what states exist,
+   what transitions are possible, what errors users hit). Every statement carries an
+   evidence tag.
+2. **§8–§16 — Design.** An original data model, a documented Rust architecture,
+   authorization rules, offline/reconnect behavior, and a phased MVP plan.
+
+### 0.2 Evidence tags
+
+Every factual claim in §1–§7 is tagged. No claim is untagged.
+
+| Tag | Meaning | How it may be obtained |
+|---|---|---|
+| `[OBS]` | **Observed.** Publicly visible behavior seen in the UI during a session the user drives with their own test accounts. | Screenshots / screen reading of the user's own session only. |
+| `[DOC]` | **Official public documentation.** Statement supported by a cited public Discord developer-docs page. | Fetched public URL, cited inline. |
+| `[INF]` | **Inference.** A reasoned conclusion from `[OBS]`/`[DOC]`, or from general knowledge of how chat systems work. Explicitly *not* verified. | Reasoning, stated. |
+| `[UNK]` | **Unknown.** Could not be confirmed by permitted means, or would require prohibited methods. | Left unknown deliberately. |
+
+### 0.3 Current evidence state — read this before trusting §1–§7
+
+**No observation session has been run.** This draft therefore contains:
+
+- `[DOC]` facts, grounded in two public pages fetched on 2026-12-06 (see §0.6).
+- `[INF]` and `[UNK]` entries.
+- **Zero `[OBS]` entries.** Every `[OBS]` slot below reads `[OBS] PENDING` and names the
+  exact thing to look at. Filling them is §7.6's checklist and requires you to drive your
+  own test accounts.
+
+This is deliberate. Writing plausible-looking `[OBS]` facts from memory would make the
+spec untrustworthy in exactly the places it is supposed to be trustworthy.
+
+### 0.4 Permitted methods
+
+- Watch publicly visible UI behavior in **your own test accounts**, with you driving
+  sign-in. Read on-screen text and state.
+- Read **official public documentation** at `docs.discord.com/developers` and other
+  first-party public pages.
+- Record only structural facts: what inputs exist, what outputs appear, what state
+  changes, what error text classes appear.
+
+### 0.5 Prohibited methods — not used, and not to be used later
+
+Per your instruction, and reaffirmed as a standing constraint on this project:
+
+- No inspecting, unpacking, or decompiling Discord binaries, desktop app bundles, or
+  shipped JavaScript.
+- No accessing other people's accounts, servers, or direct messages.
+- No capturing, storing, or reusing credentials, cookies, or session tokens.
+- No intercepting, proxying, recording, or replaying network traffic.
+- No probing undocumented endpoints, and no calling documented endpoints to map behavior
+  beyond what the UI shows.
+- No bypassing access controls, rate limits, or client-side gating.
+- No copying Discord's name, logo, artwork, icons, sounds, copy text, or exact visual
+  design. No "pixel-matching". Layout *concepts* that are industry-standard (a sidebar, a
+  message list, a composer) are used; Discord's specific visual identity is not.
+- No private user data in this repository. Test-account display names, IDs, avatars, and
+  message contents are not to be recorded here; only *shapes* of data.
+
+### 0.6 Sources fetched for this draft
+
+| # | URL (final) | Fetched | Used for |
+|---|---|---|---|
+| S1 | `https://docs.discord.com/developers/topics/permissions` | 2026-12-06 | §5 permission model `[DOC]` |
+| S2 | `https://docs.discord.com/developers/events/gateway` | 2026-12-06 | §6, §13 connection lifecycle `[DOC]` |
+| S3 | `https://docs.discord.com/developers/events/gateway-events` | 2026-12-06 | §13 resume/replay `[DOC]` |
+| S4 | `https://docs.discord.com/developers/topics/opcodes-and-status-codes` | 2026-12-06 | §13 close-code taxonomy `[DOC]` |
+| S5 | `https://docs.discord.com/developers/reference` | 2026-12-06 | §8.2 ID design `[DOC]` |
+
+`https://discord.com/developers/docs/...` URLs 301-redirect to `docs.discord.com/developers/...`.
+
+**Scope caveat, important.** S1–S5 are the **developer documentation for third-party apps and
+bots** — they specify the public API and the app-facing gateway. They do **not** describe how
+Discord's own first-party client works, what protocol it speaks, or what guarantees it relies
+on. A statement tagged `[DOC]` in this file is therefore a fact about *the documented app
+platform*, not about the product's internals or its client behavior. Anywhere this file reasons
+from a `[DOC]` fact to a product design choice, that step is an `[INF]`, and the first-party
+client's actual behavior remains `[UNK]`.
+
+Caveat on S1–S3: those fetches returned partially model-extracted text rather than fully
+verbatim pages. Flag names, numeric values, and the evaluation order quoted below should be
+re-checked against the live pages before any of it is treated as settled. Marked `[DOC?]`
+where that risk is material.
+
+### 0.7 REA usage
+
+REA tooling is available in this session. Under §0.5 it is **not** used against Discord
+artifacts at all — not for binaries, not for shipped scripts, not for network captures.
+Its only sanctioned use on this project is observing publicly visible behavior of a session
+you drive, and later, inspecting **our own** builds (e.g. checking our own binary for
+leaked symbols, auditing our own release exposure). Nothing in §1–§7 was produced with it.
+
+---
+
+## 1. Account sign-in and profile
+
+### 1.1 Sign-in
+
+**Inputs** `[INF]`
+- Identifier: email address or phone number, or a QR-code login from an already-signed-in
+  device.
+- Secret: password.
+- Second factor when enabled: TOTP code, SMS code, backup code, or hardware key.
+
+**Outputs / state changes**
+
+| Item | Evidence |
+|---|---|
+| Entry fields present on the sign-in screen, and their exact labels | `[OBS] PENDING` |
+| Whether identifier and password are on one screen or two | `[OBS] PENDING` |
+| What appears after a correct password when 2FA is on | `[OBS] PENDING` |
+| Whether a successful sign-in from a new device triggers an email or in-app notice | `[OBS] PENDING` |
+| Session persistence across app restart | `[OBS] PENDING` |
+| Whether a "remember me" / trusted-device option exists | `[OBS] PENDING` |
+| Sign-out behavior, and whether other sessions are listed and revocable | `[OBS] PENDING` |
+| Rate limiting after repeated failed attempts, and the message class shown | `[OBS] PENDING` |
+| CAPTCHA appearance conditions | `[UNK]` — not probed; probing would mean deliberately triggering bot detection. |
+| Password hashing, token format, token lifetime, refresh mechanics | `[UNK]` — not observable from the UI; would require token capture (prohibited). |
+
+**Visible error cases**
+
+| Case | Expected visible result | Evidence |
+|---|---|---|
+| Unknown identifier | Generic "login or password is incorrect" class of message | `[OBS] PENDING` |
+| Wrong password | Same generic message (identifier existence not disclosed) | `[OBS] PENDING` — worth confirming; it is a real security property. |
+| Wrong 2FA code | Field-level invalid-code error, retry allowed | `[OBS] PENDING` |
+| Account disabled / suspended | Dedicated state, distinct from a credential error | `[OBS] PENDING` |
+| Offline at sign-in time | Connection-error state, not a credential error | `[OBS] PENDING` |
+
+`[INF]` The generic-message pattern is standard anti-enumeration practice and is what our
+design will do regardless (§12.1).
+
+### 1.2 Profile
+
+**Fields a user can see and change** `[INF]`
+- Account-level: username / handle, display name, avatar, banner, "about me" text, pronouns
+  field, accent color, linked connections, status (online / idle / do-not-disturb /
+  invisible), custom status text with optional expiry.
+- Per-community: a nickname and, in current builds, a per-community profile (separate
+  avatar/bio) available to paid accounts. `[UNK]` whether per-community avatars are
+  available on a free test account.
+
+| Item | Evidence |
+|---|---|
+| Which profile fields exist on the edit screen, and their character limits | `[OBS] PENDING` |
+| Whether handle and display name are separate fields | `[OBS] PENDING` |
+| Handle uniqueness and allowed character set, from the inline validation message | `[OBS] PENDING` |
+| Whether changing the handle is rate-limited, and the message shown | `[OBS] PENDING` |
+| Whether a nickname set in one community is visible in another | `[OBS] PENDING` |
+| What another test account sees when it opens your profile | `[OBS] PENDING` |
+| Status propagation latency to a second signed-in test account | `[OBS] PENDING` |
+| Whether "invisible" is distinguishable from offline by the other account | `[OBS] PENDING` |
+| Avatar upload size/format limits and the rejection message | `[OBS] PENDING` |
+
+**Visible error cases** `[OBS] PENDING` — handle already taken; handle contains a disallowed
+character; display name over the limit; avatar file too large; avatar rejected for content;
+rate-limit on repeated changes.
+
+**Not recorded here:** any actual handle, display name, email, avatar image, or profile text
+from the test accounts.
+
+---
+
+## 2. Communities and text channels
+
+Terminology note: the product under observation calls these "servers" (API: "guilds") and
+"channels". Our product uses **Spaces** and **Rooms** (§8.1). Observation notes below use the
+neutral words *community* and *channel*.
+
+### 2.1 Community lifecycle
+
+**Create** `[INF]` inputs: name, optional icon, optional template choice, optional
+"what is this community for" questionnaire. Output: a new community the creator owns, with a
+default channel set, appearing in the left rail.
+
+| Item | Evidence |
+|---|---|
+| Exact fields on the create flow, and which are required | `[OBS] PENDING` |
+| What default channels and categories a fresh community has | `[OBS] PENDING` |
+| Name length limits and the error at the boundary | `[OBS] PENDING` |
+| Whether the creator gets a distinct owner marker in the member list | `[OBS] PENDING` |
+| Community count cap per account, and the message at the cap | `[UNK]` — would require creating many communities; not worth it, and plausibly abusive. |
+
+**Join** `[INF]` via invite link or code; possibly gated by a rules-acceptance screen, a
+membership-screening questionnaire, or a verification level that requires a verified
+email/phone or an account-age threshold.
+
+| Item | Evidence |
+|---|---|
+| Invite creation UI: expiry options, use-count options, default values | `[OBS] PENDING` |
+| What an invite preview shows before joining (name, icon, member counts) | `[OBS] PENDING` |
+| The rules-acceptance / screening screen, if the test community enables it | `[OBS] PENDING` |
+| Expired-invite state and its message | `[OBS] PENDING` |
+| Revoked-invite state, and whether it differs visibly from expired | `[OBS] PENDING` |
+| Invite to a community the account is banned from | `[OBS] PENDING` |
+| Already-a-member invite behavior (does it just open the community?) | `[OBS] PENDING` |
+
+**Leave / kick / ban** `[INF]` leaving is self-service with a confirmation; kick removes
+membership but allows rejoin with a new invite; ban removes membership and blocks rejoin.
+
+| Item | Evidence |
+|---|---|
+| Leave confirmation copy and whether owner-leave is blocked | `[OBS] PENDING` |
+| What the kicked account sees at the moment of the kick (if signed in) | `[OBS] PENDING` |
+| What the banned account sees when trying the invite again | `[OBS] PENDING` |
+| Whether a kick/ban leaves the member's past messages in place | `[OBS] PENDING` |
+| Whether kick/ban generates a visible system message in a channel | `[OBS] PENDING` |
+
+### 2.2 Channel structure
+
+`[INF]` Channels live in a community, optionally grouped under collapsible categories,
+ordered by an explicit position. Channel kinds visible in a standard community include text,
+voice, announcement, forum, and stage; threads hang off a text channel.
+
+| Item | Evidence |
+|---|---|
+| Channel kinds offered in the create-channel dialog | `[OBS] PENDING` |
+| Whether categories can nest more than one level | `[OBS] PENDING` |
+| Reordering mechanics (drag) and whether order is per-member or global | `[OBS] PENDING` |
+| Channel name normalization (case, spaces → separator) as typed | `[OBS] PENDING` |
+| Name length limit and boundary error | `[OBS] PENDING` |
+| Topic/description field, its limit, and where it is displayed | `[OBS] PENDING` |
+| Slow-mode option granularity, and the visible state when throttled | `[OBS] PENDING` |
+| Age-restricted channel gate and its confirmation screen | `[OBS] PENDING` |
+| What a member without view access sees (channel absent vs. visible-but-locked) | `[OBS] PENDING` |
+| Channel delete confirmation, and whether message history is recoverable | `[OBS] PENDING` |
+
+`[DOC]` (S1) On permission inheritance between a category and its channels: a child channel
+is **synced** with its category while its permission overwrites match the category's; this
+is described as syncing rather than live inheritance. `[DOC?]`
+
+`[DOC]` (S1) Threads inherit the parent channel's permissions with one documented exception:
+the send-messages capability is not inherited; posting in a thread is governed by a separate
+`SEND_MESSAGES_IN_THREADS` flag, while seeing any thread requires `VIEW_CHANNEL`. `[DOC?]`
+
+`[INF]` That exception exists so a channel can be made read-only at the top level while
+still allowing discussion in threads. Our design handles the same need differently and more
+simply (§12.4) rather than copying the special case.
+
+---
+
+## 3. Direct messages between test accounts
+
+**Inputs** `[INF]` a DM is opened by selecting a user from a member list, a profile, a search,
+or an existing DM entry in a dedicated DM rail. A group DM is created by adding further
+recipients to a DM, up to a cap.
+
+| Item | Evidence |
+|---|---|
+| Entry points that open a DM | `[OBS] PENDING` |
+| Whether sending the first DM requires an existing relationship | `[OBS] PENDING` |
+| What happens when the recipient's privacy settings block DMs from non-friends | `[OBS] PENDING` |
+| Whether the DM appears in the recipient's rail before they read it | `[OBS] PENDING` |
+| Group-DM recipient cap, and the message at the cap | `[OBS] PENDING` |
+| Whether closing a DM deletes history or only hides the entry | `[OBS] PENDING` |
+| Whether a blocked account's DM is delivered, hidden, or rejected | `[OBS] PENDING` |
+| Friend-request states (none / outgoing / incoming / friends / blocked) and transitions | `[OBS] PENDING` |
+| Typing indicator presence and roughly how long it persists | `[OBS] PENDING` |
+| Read-state behavior: does the sender see a read receipt? | `[OBS] PENDING` — `[INF]` no read receipts in this product class; worth confirming, because it is a product decision we must make too. |
+
+**Visible error cases** `[OBS] PENDING` — DM blocked by recipient settings; DM to a blocked
+account; DM to a deleted account; attachment too large; rate limit on rapid sends.
+
+`[UNK]` Any server-side storage, retention, or encryption property of DMs. Not observable;
+not to be probed. Our own choices are stated in §12.5 and are made on first principles, not
+by imitation.
+
+**Not recorded here:** message contents exchanged between the test accounts.
+
+---
+
+## 4. Messages, replies, reactions, and search
+
+### 4.1 Sending a message
+
+**Inputs** `[INF]` text body with inline markup (bold, italic, strikethrough, inline code,
+code fences, block quote, spoiler, link), mentions of users / roles / channels, custom and
+Unicode emoji, file attachments, and an optional reply reference.
+
+| Item | Evidence |
+|---|---|
+| Composer affordances actually present (upload, emoji, sticker, GIF, poll, etc.) | `[OBS] PENDING` |
+| Message length limit, and the visible counter/error at the boundary | `[OBS] PENDING` |
+| Markup set that renders, confirmed one by one | `[OBS] PENDING` |
+| Optimistic local echo: does the message appear before server acknowledgement? | `[OBS] PENDING` — directly informs §13.3. |
+| Pending vs. sent vs. failed visual states | `[OBS] PENDING` |
+| Failed-send affordance (retry / delete) | `[OBS] PENDING` |
+| Attachment count and size limits, and the rejection message | `[OBS] PENDING` |
+| Edit flow, and whether an edited marker is shown | `[OBS] PENDING` |
+| Edit time window, if any | `[OBS] PENDING` |
+| Delete flow, confirmation, and what remains in place of the message | `[OBS] PENDING` |
+| Pin flow, pin cap, and whether pinning emits a system message | `[OBS] PENDING` |
+| Ordering of messages sent in quick succession from two accounts | `[OBS] PENDING` — informs §8.2's ordering choice. |
+
+### 4.2 Replies
+
+`[INF]` A reply carries a reference to one earlier message, renders a compact quote of it
+above the body, and by default pings the referenced author with an option to suppress that
+ping.
+
+| Item | Evidence |
+|---|---|
+| Reply affordance and the rendered reference block | `[OBS] PENDING` |
+| The suppress-mention toggle, and its default | `[OBS] PENDING` |
+| Clicking a reply reference — does it jump and highlight? | `[OBS] PENDING` |
+| Reply to a message that is later deleted | `[OBS] PENDING` |
+| Reply across a channel boundary, if allowed at all | `[OBS] PENDING` |
+| Whether replies nest (reply-to-a-reply chains) or stay flat | `[OBS] PENDING` |
+
+### 4.3 Reactions
+
+`[INF]` A reaction is (message, emoji, user). Identical emoji aggregate into one chip with a
+count; the chip is a toggle for the viewer; hovering reveals who reacted.
+
+| Item | Evidence |
+|---|---|
+| Add / remove by clicking the chip, and the viewer's own-reaction styling | `[OBS] PENDING` |
+| Distinct-emoji cap per message, and the error at the cap | `[OBS] PENDING` |
+| Reactor list display, and whether it truncates | `[OBS] PENDING` |
+| Custom emoji from another community — allowed, and what if not | `[OBS] PENDING` |
+| Propagation latency to the second test account | `[OBS] PENDING` |
+| "Remove all reactions" moderation action and its permission | `[OBS] PENDING` |
+
+`[DOC]` (S1) Adding a *new* reaction to a message is governed by `ADD_REACTIONS`; the docs
+note that this permission does **not** apply to reacting with an emoji already present on the
+message. `[DOC?]`
+
+`[INF]` That split lets a locked-down channel allow agreement with existing reactions without
+allowing new ones. We adopt the idea but as one explicit capability pair (§12.3), documented
+rather than implicit.
+
+### 4.4 Search
+
+`[INF]` Search is scoped to a community or to DMs, with structured filters (author, mentions,
+channel, has-attachment/link/embed, before/during/after date, pinned) plus free text, and
+results are ranked or sorted newest-first with a jump-to-context action.
+
+| Item | Evidence |
+|---|---|
+| Filter keys actually offered in the search UI | `[OBS] PENDING` |
+| Default scope and whether it can be widened to all communities | `[OBS] PENDING` |
+| Result ordering, and whether it is switchable | `[OBS] PENDING` |
+| Jump-to-message from a result, and whether context loads around it | `[OBS] PENDING` |
+| Whether results respect current channel visibility | `[OBS] PENDING` — important: our §12.6 requires it, and it is a correctness property worth seeing. |
+| Indexing lag for a message just sent | `[OBS] PENDING` |
+| Empty-result state and its copy | `[OBS] PENDING` |
+| Behavior for very short queries, CJK input, and emoji-only queries | `[OBS] PENDING` |
+| Rate limiting on rapid repeated searches | `[OBS] PENDING` |
+| Whether a deleted message leaves the index immediately | `[OBS] PENDING` |
+| Search engine, tokenizer, ranking function | `[UNK]` — not observable; not to be probed. |
+
+---
+
+## 5. Roles and channel permissions
+
+This is the area with the most useful `[DOC]` grounding, because the permission model is
+published in full.
+
+### 5.1 Documented model (source S1)
+
+`[DOC]` Permissions are a set of bit flags. Each flag is a bit position, documented both as
+hex and as `(1 << n)`, with values observed up to `(1 << 52)`. A permission set is built by
+OR-ing flags and tested by AND-ing. On API v8 and later the whole set — including the `allow`
+and `deny` fields of channel overwrites — is serialized as a **decimal string**, not a
+number, and the docs recommend a big-integer library for stability. `[DOC?]` on the exact
+top bit.
+
+`[INF]` The string serialization exists because the set outgrew JavaScript's safe integer
+range. This is a concrete lesson for us: §8.5 fixes the width up front rather than growing
+into the problem.
+
+`[DOC]` Two levels exist: **community-level** permissions granted by roles, and
+**channel-level overwrites** that target either a role or a single member and carry an
+`allow` mask and a `deny` mask.
+
+`[DOC]` The documented evaluation order:
+
+1. Base permissions of the default `@everyone` role, at community level.
+2. OR in the permissions of every role the member holds, at community level.
+3. If the member is the community **owner**, the result is all permissions. Short-circuit.
+4. If the accumulated base set contains `ADMINISTRATOR`, the result is all permissions, and
+   **overwrites are skipped entirely**. Short-circuit.
+5. Channel overwrite for `@everyone`: apply `deny`, then `allow`.
+6. Channel overwrites for the member's roles: the `allow` masks of all such overwrites are
+   OR-ed together and the `deny` masks are OR-ed together, then applied as one combined
+   step — deny first, then allow.
+7. Channel overwrite for the member specifically: apply `deny`, then `allow`.
+
+Each application step is `perms &= ~deny; perms |= allow`.
+
+`[DOC]` `ADMINISTRATOR` is `0x8`, `(1 << 3)`, documented as allowing all permissions and
+bypassing channel overwrites.
+
+`[DOC]` **Role hierarchy does not affect overwrites.** The docs give an explicit worked
+example: if role A denies view-channel and role B allows it on the same channel, a member
+holding both can view the channel regardless of the two roles' positions.
+
+`[INF]` This follows mechanically from step 6: because role-level `allow` masks are unioned
+and applied *after* the unioned `deny` masks, **allow wins at the role tier**. It is a real
+source of operator surprise — a "muted" role cannot reliably mute someone who also holds any
+role that allows sending. We deliberately invert this (§12.3) and document the inversion.
+
+`[DOC]` Role hierarchy *does* govern management. Each role has a `position`; the default
+role starts at 0; ties break by ID. The documented rules — written in terms of bot accounts —
+are that an actor may grant roles below its own highest role, may edit roles below its own
+highest role but may only grant permissions it itself holds, may only reorder roles below its
+own highest role, and may only kick, ban, or rename members whose highest role is below its
+own. `[UNK]` whether the docs state the identical rules for human members; the hierarchy
+section is phrased for bots. The practical behavior for humans is `[OBS] PENDING`.
+
+`[DOC]` **Implicit denials.** Denying view-channel on a text channel implicitly denies the
+other channel capabilities there, since the member cannot read the channel at all. Denying
+send-messages implicitly denies mention-everyone, TTS, attach-files, and embed-links. A
+category is viewable if any child channel is.
+
+`[DOC]` **Timeout.** A timed-out member loses all permissions except view-channel and
+read-message-history. The owner and holders of `ADMINISTRATOR` are exempt.
+
+`[DOC]` Flag names relevant to text chat, with documented values:
+
+| Flag | Value | Documented meaning (paraphrased) |
+|---|---|---|
+| `CREATE_INSTANT_INVITE` | `1 << 0` | create invites |
+| `KICK_MEMBERS` | `1 << 1` | kick members (community-level) |
+| `BAN_MEMBERS` | `1 << 2` | ban members (community-level) |
+| `ADMINISTRATOR` | `1 << 3` | all permissions; bypasses overwrites |
+| `MANAGE_CHANNELS` | `1 << 4` | manage and edit channels |
+| `ADD_REACTIONS` | `1 << 6` | add *new* reactions |
+| `VIEW_CHANNEL` | `1 << 10` | view a channel / read its messages |
+| `SEND_MESSAGES` | `1 << 11` | send messages; not in threads |
+| `MANAGE_MESSAGES` | `1 << 13` | delete others' messages |
+| `READ_MESSAGE_HISTORY` | `1 << 16` | read message history |
+| `MENTION_EVERYONE` | `1 << 17` | use the broadcast mentions |
+| `MANAGE_ROLES` | `1 << 28` | manage and edit roles ("Manage Permissions" in the client) |
+| `SEND_MESSAGES_IN_THREADS` | `1 << 38` | send in threads |
+| `PIN_MESSAGES` | `1 << 51` | pin messages |
+
+`[DOC]` A subset of flags is marked as requiring the owner account to use two-factor
+authentication when the community has community-wide 2FA enabled: the management and
+moderation flags above (`KICK_MEMBERS`, `BAN_MEMBERS`, `MANAGE_CHANNELS`, `MANAGE_MESSAGES`,
+`MANAGE_ROLES`, and others).
+
+`[INF]` The separation of `VIEW_CHANNEL` from `READ_MESSAGE_HISTORY` supports a real pattern:
+a channel a member can enter and post in but whose backlog is hidden. We keep that
+distinction (§12.3).
+
+### 5.2 Visible behavior to confirm
+
+| Item | Evidence |
+|---|---|
+| Role editor layout: capability list, grouping, and per-capability wording | `[OBS] PENDING` |
+| Whether a role's capabilities render as on/off or tri-state in the role editor | `[OBS] PENDING` |
+| Channel overwrite editor: confirm the three-state control (allow / neutral / deny) | `[OBS] PENDING` |
+| Whether the UI warns when a role grant has no effect because of hierarchy | `[OBS] PENDING` |
+| Whether the client shows a computed "effective permissions" view for a member | `[OBS] PENDING` |
+| The worked allow-wins example from S1, reproduced with two test roles | `[OBS] PENDING` — this is the single most valuable observation in this section. |
+| Whether a hidden channel is absent from the sidebar or shown locked | `[OBS] PENDING` |
+| Error state when attempting an action above your hierarchy position | `[OBS] PENDING` |
+| Latency between a role change and the second test account seeing its effect | `[OBS] PENDING` |
+| Whether an in-flight send is rejected if permission is revoked mid-compose | `[OBS] PENDING` |
+
+`[UNK]` Server-side permission caching, invalidation strategy, and whether permission checks
+are re-evaluated per request or per session. Not observable without traffic inspection.
+
+---
+
+## 6. Notifications and error states
+
+### 6.1 Notifications
+
+`[INF]` A layered model: a per-account default, overridden per community, overridden per
+channel, overridden per thread, with levels along the lines of *all messages* / *only
+mentions* / *nothing*, plus independent suppression toggles for broadcast mentions and role
+mentions, a mute with optional duration, and separate desktop / push / email channels.
+
+| Item | Evidence |
+|---|---|
+| Exact level names and the override levels that exist | `[OBS] PENDING` |
+| Unread indicator vs. mention badge: visual distinction and counting rules | `[OBS] PENDING` |
+| Whether unread state is per-device or synced | `[OBS] PENDING` |
+| What marks a channel read (opening it, scrolling to the end, focus) | `[OBS] PENDING` |
+| Mute durations offered | `[OBS] PENDING` |
+| Whether a mention in a muted channel still badges | `[OBS] PENDING` |
+| Whether a reply ping obeys the suppress toggle from §4.2 | `[OBS] PENDING` |
+| Desktop notification content when the app is unfocused | `[OBS] PENDING` — record only that it includes author/channel/preview, **not** the text itself. |
+| Behavior of a mention delivered while the account is offline | `[OBS] PENDING` |
+| Whether the unread divider survives a reconnect | `[OBS] PENDING` |
+
+`[UNK]` Push delivery infrastructure, batching, and coalescing rules. Not observable.
+
+### 6.2 Error and degraded states
+
+`[INF]` Classes of visible state worth cataloguing: offline / reconnecting banner, rate-limit
+notice, permission-denied toast, message-send failure, attachment rejection, channel or
+community no longer accessible, invite invalid, and an outage banner.
+
+| Item | Evidence |
+|---|---|
+| Connection-lost banner: wording class, and whether it shows retry progress | `[OBS] PENDING` |
+| Whether the composer is disabled while disconnected or accepts queued input | `[OBS] PENDING` — directly decides §13.3. |
+| What happens to a message typed-and-sent while offline | `[OBS] PENDING` |
+| Recovery behavior on reconnect: does the backlog fill in without a reload? | `[OBS] PENDING` |
+| Whether a gap in history is visibly marked after a long disconnect | `[OBS] PENDING` |
+| Slow-mode throttle state: countdown, disabled composer, or post-hoc error | `[OBS] PENDING` |
+| Permission-denied presentation: toast, inline, or silently hidden affordance | `[OBS] PENDING` |
+| State when the open channel is deleted underneath you | `[OBS] PENDING` |
+| State when you are removed from the open community underneath you | `[OBS] PENDING` |
+| Whether any raw error codes are surfaced to the user | `[OBS] PENDING` |
+
+### 6.3 Documented connection lifecycle (sources S2–S4)
+
+Recorded because it is the single most useful published design precedent for §13, and because
+the close-code taxonomy is a genuinely good idea worth adopting in spirit. **This describes the
+gateway offered to third-party apps** (§0.6 scope caveat) — not the first-party client's
+transport, which is `[UNK]`. It is read here as a published engineering design to learn from,
+not as a description of the product users run.
+
+`[DOC]` Connection is over WebSocket to a URL fetched from an HTTP endpoint and cached by the
+client, with version and encoding as query parameters and optional stream compression.
+
+`[DOC]` Handshake:
+1. Server sends **Hello** (opcode 10) carrying `heartbeat_interval` in milliseconds.
+2. Client sends **Identify** (opcode 2) with token, client properties, optional shard,
+   optional presence, and a required intents mask on modern API versions.
+3. Server sends **Ready** (a dispatch, opcode 0) with the protocol version, the user object,
+   an initially-unavailable community list, a `session_id`, and a `resume_gateway_url`
+   which the docs say should be used instead of the original URL for resumes.
+
+`[DOC]` Heartbeating: the client waits `heartbeat_interval * jitter` for a random jitter in
+[0,1) before its first heartbeat, then sends one every `heartbeat_interval`. A **Heartbeat**
+(opcode 1) carries the last received sequence number, or null. The server replies with
+**Heartbeat ACK** (opcode 11). The server may itself send opcode 1 to request an immediate
+heartbeat. If the client sends a heartbeat and receives no ACK before the next one is due,
+it must treat the connection as zombied, close it with **any code other than 1000 or 1001**,
+reconnect, and resume.
+
+`[INF]` The "any code other than 1000/1001" detail matters: `[DOC]` closing with 1000 or 1001
+is defined as a deliberate client exit that invalidates the session, so a clean close would
+destroy the very session the client is trying to resume. Non-clean closes leave the session
+alive for a few minutes. This is an elegant encoding of intent in the close code and we copy
+the *idea* (§13.2) with our own codes.
+
+`[DOC]` Resuming: **Resume** (opcode 6) carries token, `session_id`, and `seq`. No
+re-identify is needed. The server replays the missed dispatches in order and terminates the
+replay with a **Resumed** event, after which events are new. A resume is appropriate after
+a **Reconnect** (opcode 7), after a disconnect with a resumable close code, after a
+disconnect with no close code at all, and after an **Invalid Session** (opcode 9) whose
+payload is `true`.
+
+`[DOC]` **Invalid Session** with payload `false` — the common case — means the client must
+drop the connection, open a new one against the cached gateway URL, and identify afresh.
+
+`[DOC]` Close-code taxonomy (source S4), with the documented "may reconnect" column:
+
+| Code | Name | Reconnect |
+|---|---|---|
+| 4000 | unknown error | yes |
+| 4001 | unknown opcode | yes |
+| 4002 | decode error | yes |
+| 4003 | not authenticated | yes |
+| 4004 | authentication failed | **no** |
+| 4005 | already authenticated | yes |
+| 4007 | invalid sequence | yes — but start a *new* session |
+| 4008 | rate limited | yes |
+| 4009 | session timed out | yes |
+| 4010 | invalid shard | **no** |
+| 4011 | sharding required | **no** |
+| 4012 | invalid API version | **no** |
+| 4013 | invalid intents | **no** |
+| 4014 | disallowed intents | **no** |
+
+`[INF]` The organizing principle is: *is the failure transient (retry), stale-state (retry
+but discard local state), or a permanent client defect (stop, and do not loop)*. The docs say
+plainly that the table exists to prevent broken reconnect loops. §13.2 reuses that
+three-way split.
+
+`[DOC]` Rate limits: 120 gateway commands per connection per 60 seconds, with immediate
+disconnect on exceeding it (close 4008). A payload over 4096 bytes closes the connection with
+4002. Concurrent identifies are limited per 5 seconds, with Invalid Session as the response.
+Identifies are capped at 1000 per 24 hours, and exceeding it is documented to terminate all
+sessions and reset the token.
+
+`[DOC?]` Delivery semantics. The consistency section states that an event may never be sent
+to a client, may be sent exactly once, or may be sent more than once, and that clients should
+behave idempotently. This came from the portion of S2 that was model-extracted rather than
+verbatim (§0.6), so it is tagged `[DOC?]` and the exact wording must be re-read before
+anything leans on it.
+
+`[INF]` **Correction to Draft 1,** which called this "an at-least-once bus". That was wrong in
+the permissive direction. What is described is weaker than at-least-once: "may never be sent"
+admits outright loss, so it is a bus with *no* delivery guarantee, compensated for by the
+resume mechanism rather than by a delivery promise. A client there cannot assume it will
+eventually see every event; it needs idempotency for duplicates **and** a reconciliation path
+for loss.
+
+`[INF]` **At-least-once is therefore Hearth's own design choice, not a borrowed guarantee**
+(§13). The published docs are cited in §13 only for their documented *resume* behavior —
+replay from a client-supplied sequence number, terminated by a Resumed event — which is the
+part that is genuinely well-specified and worth following.
+
+---
+
+## 7. Recon gaps, and how to close them
+
+### 7.1 Permanently unknown without prohibited methods
+
+- Wire protocol framing, opcode numbering, and payload schemas beyond what is published.
+- Storage engines, sharding, replication, and consistency guarantees.
+- Search indexing and ranking internals.
+- Token formats, lifetimes, and refresh mechanics.
+- Push-notification delivery and coalescing.
+- Rate-limit bucket keys and windows beyond the published gateway numbers.
+- Media pipeline, transcoding, CDN signing.
+
+None of these are needed. Our design decides each independently in §8–§15.
+
+### 7.2 Unknown but confirmable by observation
+
+Everything marked `[OBS] PENDING`: **132 items** as of Draft 2, concentrated in §1–§6.
+(The count is mechanical: `grep -c '\[OBS\] PENDING' RECON_SPEC.md`. Draft 1 said "roughly
+95" here and in §16; that was an estimate written before the tables were finished, and it
+was wrong. Re-run the grep rather than trusting any number written in prose.)
+
+### 7.3 Unknown and deliberately not pursued
+
+- Account-level caps that would require abusive volume to find (community count, friend
+  count, rate-limit thresholds).
+- CAPTCHA triggering conditions.
+- Anything requiring a second person's account rather than a second test account of yours.
+
+### 7.4 Inferences most load-bearing on the design
+
+Flagged because if any is wrong, a design decision changes:
+
+| # | Inference | Depends on | If wrong |
+|---|---|---|---|
+| I1 | Clients echo sends optimistically before acknowledgement | §4.1 obs | §13.3 outbox UX simplifies to send-on-ack |
+| I2 | No read receipts in this product class | §3 obs | §8.4 read-state model gains a per-message dimension |
+| I3 | Unread state is server-side and synced across devices | §6.1 obs | §8.4 could be client-local, much cheaper |
+| I4 | Allow-wins at the role tier is a real operator pain point | §5.2 obs | §12.3's inversion loses its justification |
+| I5 | Hidden channels are absent rather than locked in the sidebar | §2.2 obs | §12.6 leak surface changes materially |
+
+### 7.5 Original-work boundary
+
+This project takes from the recon only **problem-space understanding**: which states exist,
+which transitions users expect, which errors are reachable. It takes no code, no asset, no
+copy text, no schema, no protocol, and no visual design. §8–§15 are our own, and §12.3 and
+§13.2 record places where we deliberately diverge from documented precedent after
+understanding why the precedent is the way it is.
+
+### 7.6 Observation session plan
+
+When you are ready, with two test accounts of yours:
+
+1. **Setup.** Test account A creates a Space; test account B joins by invite. You drive both
+   sign-ins. I never see or handle a credential.
+2. **Pass 1 — §1, §2.** Sign-in and profile states; community create / invite / join /
+   leave / kick / ban; channel create / rename / reorder / delete.
+3. **Pass 2 — §4.** Send, edit, delete, reply, react, pin, search. Include the boundary cases
+   (length limits, attachment limits, rapid sends from both accounts).
+4. **Pass 3 — §5.** Build two roles that reproduce the S1 allow-wins example and confirm it.
+   Then a muted-role scenario, a hidden channel, and a hierarchy-violation attempt.
+5. **Pass 4 — §6.** Notification levels, unread vs. mention badges, then disconnect
+   behavior: send while offline, reconnect, long disconnect, channel deleted underneath you.
+6. **Record** only structure: inputs, outputs, state transitions, error classes. No message
+   contents, no handles, no avatars, no screenshots containing personal data.
+
+Each pass updates this file in place, turning `[OBS] PENDING` into `[OBS]` plus a date, or
+into `[UNK]` with a reason. `[INF]` entries contradicted by observation get struck and
+rewritten, and §7.4 is re-checked.
+
+---
+
+# Part II — Proposed design
+
+Everything below is original work. Where it was informed by a documented precedent, the
+precedent is cited and the divergence is stated.
+
+---
+
+## 8. Data model
+
+### 8.1 Domain vocabulary
+
+Original terms, chosen to avoid both Discord's words and their API words:
+
+| Our term | Means |
+|---|---|
+| **Account** | A person's login identity. |
+| **Profile** | The presentation of an account: handle, display name, avatar, bio. |
+| **Space** | A community. Owns rooms, roles, and members. |
+| **Membership** | An account's participation in a space, with a nickname and roles. |
+| **Room** | A text channel inside a space. |
+| **Shelf** | A collapsible group of rooms (a category). |
+| **Thread** | A sub-conversation rooted at a message in a room. |
+| **Chat** | A direct conversation: one-to-one or a small closed group. Not inside a space. |
+| **Post** | A message, in a room, thread, or chat. |
+| **Mark** | A reaction: (post, emoji, account). |
+| **Role** | A named capability grant inside a space, with a rank. |
+| **Grant** | A room-level override of a role's or member's capabilities. |
+| **Cursor** | An account's read position in a room, thread, or chat. |
+
+The deliberate simplification versus the observed product: **one** conversation container
+abstraction (`channel`) underneath three user-facing kinds (room, thread, chat), rather than
+three parallel subsystems. Posts, marks, cursors, and search all hang off `channel_id`, so
+every feature works in all three places for free. This is the single biggest structural
+decision in the model.
+
+### 8.2 Identifiers
+
+**UUIDv7** (RFC 9562) for every entity. 128-bit, k-sortable by creation time, 48-bit
+Unix-millisecond prefix plus random tail.
+
+Rationale, and the explicit divergence: `[DOC]` (S5) the precedent uses a 64-bit Twitter-style
+snowflake — 42-bit millisecond timestamp over a custom 2015 epoch, 5-bit worker, 5-bit
+process, 12-bit sequence — serialized as a decimal string to survive JavaScript's integer
+range, and uses it directly as a pagination key since a snowflake for any instant can be
+synthesized. That design is sound but carries costs we don't need to take on: a central
+worker/process ID allocation scheme, a custom epoch to explain forever, a 4096-per-
+millisecond-per-process ceiling, and timestamp extraction as an API contract.
+
+UUIDv7 gets us the one property that actually matters — **monotonic-ish IDs usable as a
+pagination key** — from a standard, with no ID-allocation coordination. The precedent's
+genuinely good idea that we *do* keep: **IDs serialize as strings in the API**, always, so no
+client can silently lose precision or reformat them.
+
+We do **not** treat the embedded timestamp as a trustworthy field. `created_at` is a real
+column. The ID's time prefix is an ordering hint, not a clock.
+
+**Post ordering** needs more than ID order, because two servers can mint UUIDv7s whose
+millisecond prefixes tie or skew. Each channel carries a monotonic `seq`, a per-channel
+`BIGINT` assigned server-side at insert. `seq` is the sort key, the pagination key, and the
+resume key (§13). This makes ordering a per-channel invariant that does not depend on clocks
+at all.
+
+### 8.3 Core schema
+
+PostgreSQL. `ck_*` = check constraint, `ix_*` = index. Abbreviated but complete enough to
+review. Not final DDL.
+
+```sql
+-- ---------- identity ----------
+CREATE TABLE account (
+  id              UUID PRIMARY KEY,
+  handle          CITEXT UNIQUE NOT NULL,         -- ck: ^[a-z0-9](?:[a-z0-9_.-]{1,30})$
+  email           CITEXT UNIQUE,                  -- nullable: future SSO-only accounts
+  email_verified  BOOLEAN NOT NULL DEFAULT FALSE,
+  password_hash   TEXT,                           -- Argon2id, NULL if SSO-only
+  mfa_secret_enc  BYTEA,                          -- envelope-encrypted TOTP secret
+  mfa_enabled     BOOLEAN NOT NULL DEFAULT FALSE,
+  state           account_state NOT NULL DEFAULT 'active',  -- active|locked|deactivated|deleted
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  deleted_at      TIMESTAMPTZ
+);
+
+-- ---------- assets ----------
+-- Declared before `profile` and `space`, which reference it. Table order in this
+-- section is the creation order: every FK target precedes its referrer.
+CREATE TABLE asset (
+  id              UUID PRIMARY KEY,
+  storage_key     TEXT NOT NULL,                   -- object-store key
+  content_type    TEXT NOT NULL,
+  byte_size       BIGINT NOT NULL,
+  sha256          BYTEA NOT NULL,
+  uploader_id     UUID REFERENCES account(id),
+  scan_state      scan_state NOT NULL DEFAULT 'pending', -- pending|clean|rejected
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- ---------- profiles ----------
+CREATE TABLE profile (
+  account_id      UUID PRIMARY KEY REFERENCES account(id) ON DELETE CASCADE,
+  display_name    TEXT NOT NULL,                  -- ck length 1..64
+  bio             TEXT,                            -- ck length <= 400
+  avatar_asset_id UUID REFERENCES asset(id),
+  accent          INTEGER,                         -- 0xRRGGBB
+  pronouns        TEXT,                            -- ck length <= 40
+  updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Opaque, rotating refresh tokens. Access tokens are not stored (§12.1).
+CREATE TABLE session (
+  id              UUID PRIMARY KEY,
+  account_id      UUID NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  family_id       UUID NOT NULL,                   -- rotation lineage
+  refresh_hash    BYTEA NOT NULL,                  -- SHA-256 of the opaque token
+  device_label    TEXT,
+  ip_prefix       INET,                            -- /24 or /48 only, for display
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_seen_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at      TIMESTAMPTZ NOT NULL,
+  revoked_at      TIMESTAMPTZ,
+  revoked_reason  TEXT
+);
+CREATE INDEX ix_session_account ON session(account_id) WHERE revoked_at IS NULL;
+
+-- ---------- spaces ----------
+CREATE TABLE space (
+  id              UUID PRIMARY KEY,
+  slug            CITEXT UNIQUE,                   -- optional vanity
+  name            TEXT NOT NULL,                   -- ck length 2..64
+  icon_asset_id   UUID REFERENCES asset(id),
+  owner_id        UUID NOT NULL REFERENCES account(id),
+  gate            space_gate NOT NULL DEFAULT 'open', -- open|verified_email|invite_only
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  deleted_at      TIMESTAMPTZ
+);
+
+CREATE TABLE membership (
+  space_id        UUID NOT NULL REFERENCES space(id) ON DELETE CASCADE,
+  account_id      UUID NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  nickname        TEXT,                            -- ck length 1..48
+  joined_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  muted_until     TIMESTAMPTZ,                     -- our "timeout" equivalent
+  PRIMARY KEY (space_id, account_id)
+);
+
+CREATE TABLE space_ban (
+  space_id        UUID NOT NULL REFERENCES space(id) ON DELETE CASCADE,
+  account_id      UUID NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  by_account_id   UUID NOT NULL REFERENCES account(id),
+  reason          TEXT,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (space_id, account_id)
+);
+
+CREATE TABLE shelf (
+  id              UUID PRIMARY KEY,
+  space_id        UUID NOT NULL REFERENCES space(id) ON DELETE CASCADE,
+  name            TEXT NOT NULL,
+  position        INTEGER NOT NULL
+);
+-- No nesting. One level only, by decision (§8.6 D1).
+
+-- ---------- channels: one table, three kinds ----------
+CREATE TABLE channel (
+  id              UUID PRIMARY KEY,
+  kind            channel_kind NOT NULL,           -- room|thread|chat
+  space_id        UUID REFERENCES space(id) ON DELETE CASCADE,   -- room/thread only
+  shelf_id        UUID REFERENCES shelf(id) ON DELETE SET NULL,  -- room only
+  parent_id       UUID REFERENCES channel(id) ON DELETE CASCADE, -- thread only
+  root_post_id    UUID,                            -- thread only; FK added in ALTER below
+                                                   --   (circular: post.channel_id -> channel)
+  thread_access   thread_access,                   -- thread only: 'room'|'members' (§12.5)
+  name            TEXT,                            -- room/thread; NULL for chat
+  topic           TEXT,                            -- ck length <= 1024
+  slow_mode_secs  INTEGER NOT NULL DEFAULT 0,      -- ck 0..21600
+  seq_head        BIGINT NOT NULL DEFAULT 0,       -- monotonic post counter (§8.2)
+  position        INTEGER,                         -- room only
+  archived_at     TIMESTAMPTZ,                     -- thread only
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  deleted_at      TIMESTAMPTZ,
+  CONSTRAINT ck_channel_shape CHECK (
+    (kind = 'room'   AND space_id IS NOT NULL AND parent_id IS NULL     AND name IS NOT NULL) OR
+    (kind = 'thread' AND space_id IS NOT NULL AND parent_id IS NOT NULL) OR
+    (kind = 'chat'   AND space_id IS NULL     AND parent_id IS NULL     AND name IS NULL)
+  )
+);
+
+-- Explicit participant list. For rooms this table is EMPTY: room access is computed
+-- from roles and grants (§12.3). For threads and chats it is authoritative.
+CREATE TABLE channel_member (
+  channel_id      UUID NOT NULL REFERENCES channel(id) ON DELETE CASCADE,
+  account_id      UUID NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  added_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (channel_id, account_id)
+);
+
+-- Canonical dedupe key for 1:1 chats: sorted, hashed participant set.
+CREATE TABLE chat_key (
+  participant_digest BYTEA PRIMARY KEY,
+  channel_id         UUID NOT NULL REFERENCES channel(id) ON DELETE CASCADE
+);
+
+-- ---------- posts ----------
+CREATE TABLE post (
+  id              UUID PRIMARY KEY,
+  channel_id      UUID NOT NULL REFERENCES channel(id) ON DELETE CASCADE,
+  seq             BIGINT NOT NULL,                 -- per-channel, server-assigned
+  author_id       UUID REFERENCES account(id),     -- NULL for system posts
+  kind            post_kind NOT NULL DEFAULT 'user', -- user|system_join|system_pin|...
+  body            TEXT,                            -- ck length <= 4000
+  reply_to_id     UUID REFERENCES post(id) ON DELETE SET NULL,
+  reply_pings     BOOLEAN NOT NULL DEFAULT TRUE,
+  idem_key        UUID,                            -- client-supplied (§13.4)
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  edited_at       TIMESTAMPTZ,
+  deleted_at      TIMESTAMPTZ,
+  deleted_by_id   UUID REFERENCES account(id),
+  tsv             TSVECTOR GENERATED ALWAYS AS (to_tsvector('simple', coalesce(body,''))) STORED
+);
+-- Resolves the channel <-> post cycle: channel.root_post_id could not be declared
+-- as an FK above because `post` did not exist yet. Deferrable so a thread and its root
+-- post can be inserted in either order inside one transaction.
+ALTER TABLE channel
+  ADD CONSTRAINT fk_channel_root_post
+  FOREIGN KEY (root_post_id) REFERENCES post(id) ON DELETE SET NULL
+  DEFERRABLE INITIALLY DEFERRED;
+-- Only threads may carry a root post. (A thread's root_post_id is also NOT NULL in
+-- practice, but that is enforced in the create-thread transaction rather than as a
+-- column constraint, since the deferred FK above allows either insert order.)
+ALTER TABLE channel
+  ADD CONSTRAINT ck_channel_root_post
+  CHECK (kind = 'thread' OR root_post_id IS NULL);
+
+CREATE UNIQUE INDEX ux_post_channel_seq ON post(channel_id, seq);
+CREATE UNIQUE INDEX ux_post_idem ON post(channel_id, author_id, idem_key)
+  WHERE idem_key IS NOT NULL;
+CREATE INDEX ix_post_channel_seq_desc ON post(channel_id, seq DESC);
+CREATE INDEX ix_post_tsv ON post USING GIN(tsv);
+CREATE INDEX ix_post_author ON post(author_id, created_at DESC);
+
+-- Mentions are extracted at write time, not re-parsed at read time.
+CREATE TABLE post_mention (
+  post_id         UUID NOT NULL REFERENCES post(id) ON DELETE CASCADE,
+  target_kind     mention_kind NOT NULL,           -- account|role|channel|broadcast
+  target_id       UUID,                            -- NULL for broadcast
+  PRIMARY KEY (post_id, target_kind, target_id)
+);
+
+CREATE TABLE attachment (
+  id              UUID PRIMARY KEY,
+  post_id         UUID NOT NULL REFERENCES post(id) ON DELETE CASCADE,
+  asset_id        UUID NOT NULL REFERENCES asset(id),
+  filename        TEXT NOT NULL,
+  content_type    TEXT NOT NULL,
+  byte_size       BIGINT NOT NULL,
+  width           INTEGER,
+  height          INTEGER,
+  position        SMALLINT NOT NULL DEFAULT 0
+);
+
+CREATE TABLE mark (                                -- reaction
+  post_id         UUID NOT NULL REFERENCES post(id) ON DELETE CASCADE,
+  account_id      UUID NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  emoji           TEXT NOT NULL,                   -- unicode, or :pack_emoji_id:
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (post_id, account_id, emoji)
+);
+CREATE INDEX ix_mark_post ON mark(post_id, emoji);
+
+CREATE TABLE pin (
+  channel_id      UUID NOT NULL REFERENCES channel(id) ON DELETE CASCADE,
+  post_id         UUID NOT NULL REFERENCES post(id) ON DELETE CASCADE,
+  by_account_id   UUID NOT NULL REFERENCES account(id),
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (channel_id, post_id)
+);
+
+-- ---------- roles and grants ----------
+CREATE TABLE role (
+  id              UUID PRIMARY KEY,
+  space_id        UUID NOT NULL REFERENCES space(id) ON DELETE CASCADE,
+  name            TEXT NOT NULL,
+  color           INTEGER,
+  rank            INTEGER NOT NULL,                -- higher = more authority
+  caps            BIGINT NOT NULL DEFAULT 0,       -- capability bitset (§8.5)
+  is_base         BOOLEAN NOT NULL DEFAULT FALSE,  -- the implicit everyone-role
+  mentionable     BOOLEAN NOT NULL DEFAULT FALSE,
+  managed         BOOLEAN NOT NULL DEFAULT FALSE   -- integration-owned, not hand-editable
+);
+CREATE UNIQUE INDEX ux_role_base ON role(space_id) WHERE is_base;
+CREATE UNIQUE INDEX ux_role_rank ON role(space_id, rank);
+
+CREATE TABLE member_role (
+  space_id        UUID NOT NULL,
+  account_id      UUID NOT NULL,
+  role_id         UUID NOT NULL REFERENCES role(id) ON DELETE CASCADE,
+  PRIMARY KEY (space_id, account_id, role_id),
+  FOREIGN KEY (space_id, account_id) REFERENCES membership(space_id, account_id) ON DELETE CASCADE
+);
+
+CREATE TABLE grant_rule (                          -- channel-level override
+  channel_id      UUID NOT NULL REFERENCES channel(id) ON DELETE CASCADE,
+  subject_kind    subject_kind NOT NULL,           -- role|account
+  subject_id      UUID NOT NULL,
+  allow           BIGINT NOT NULL DEFAULT 0,
+  deny            BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (channel_id, subject_kind, subject_id),
+  CONSTRAINT ck_grant_disjoint CHECK (allow & deny = 0)
+);
+```
+
+`ck_grant_disjoint` is a small but real improvement on the precedent: a bit cannot be both
+allowed and denied in the same rule, so "which wins within one rule" is never a question.
+
+```sql
+-- ---------- relationships ----------
+CREATE TABLE block (
+  account_id      UUID NOT NULL REFERENCES account(id) ON DELETE CASCADE, -- blocker
+  blocked_id      UUID NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (account_id, blocked_id),
+  CONSTRAINT ck_block_not_self CHECK (account_id <> blocked_id)
+);
+-- Reverse lookup: "who has blocked me", needed on every chat write (§12.5.2).
+CREATE INDEX ix_block_blocked ON block(blocked_id);
+
+-- ---------- invites ----------
+CREATE TABLE invite (
+  code            TEXT PRIMARY KEY,                -- 10 chars, base32-crockford, CSPRNG
+  space_id        UUID NOT NULL REFERENCES space(id) ON DELETE CASCADE,
+  channel_id      UUID REFERENCES channel(id) ON DELETE SET NULL,
+  by_account_id   UUID NOT NULL REFERENCES account(id),
+  max_uses        INTEGER,                         -- NULL = unlimited
+  uses            INTEGER NOT NULL DEFAULT 0,
+  expires_at      TIMESTAMPTZ,
+  revoked_at      TIMESTAMPTZ,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- ---------- read state and notifications ----------
+CREATE TABLE cursor (
+  account_id      UUID NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  channel_id      UUID NOT NULL REFERENCES channel(id) ON DELETE CASCADE,
+  read_seq        BIGINT NOT NULL DEFAULT 0,
+  mention_count   INTEGER NOT NULL DEFAULT 0,
+  updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (account_id, channel_id)
+);
+
+CREATE TABLE notify_pref (
+  account_id      UUID NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  scope_kind      notify_scope NOT NULL,           -- global|space|channel
+  scope_id        UUID,                            -- NULL for global
+  level           notify_level NOT NULL,           -- all|mentions|none
+  suppress_broadcast BOOLEAN NOT NULL DEFAULT FALSE,
+  suppress_roles  BOOLEAN NOT NULL DEFAULT FALSE,
+  muted_until     TIMESTAMPTZ,
+  PRIMARY KEY (account_id, scope_kind, scope_id)
+);
+
+-- ---------- event log: the spine of resume (§13) ----------
+CREATE TABLE event (
+  stream_kind     stream_kind NOT NULL,            -- space|channel|account
+  stream_id       UUID NOT NULL,
+  seq             BIGINT NOT NULL,
+  kind            TEXT NOT NULL,                   -- "post.created", "role.updated", ...
+  payload         JSONB NOT NULL,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (stream_kind, stream_id, seq)
+) PARTITION BY RANGE (created_at);
+-- Retained 7 days (§13.2 D4). Older gaps force a resync, not a replay.
+
+CREATE TABLE audit_entry (
+  id              UUID PRIMARY KEY,
+  space_id        UUID NOT NULL REFERENCES space(id) ON DELETE CASCADE,
+  actor_id        UUID REFERENCES account(id),
+  action          TEXT NOT NULL,
+  target_kind     TEXT,
+  target_id       UUID,
+  detail          JSONB,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+```
+
+### 8.4 Read state
+
+One `cursor` row per (account, channel), holding `read_seq` and a denormalized
+`mention_count`. Unread = `channel.seq_head > cursor.read_seq`. A badge count is the stored
+`mention_count`, recomputed on write rather than counted on read.
+
+Server-side and synced across devices — assumption **I3** (§7.4). If observation shows
+client-local read state is the norm and acceptable, this table becomes much cheaper and the
+sync path disappears; the schema survives either way.
+
+No per-post read receipts — assumption **I2**. The model has no place to put them, which is
+deliberate: adding them later is a real migration, and that friction is a feature.
+
+### 8.5 Capability bitset
+
+`BIGINT` — a signed 64-bit integer — with **48 bits usable** and bits 48–62 reserved, bit 63
+never used. That is a hard ceiling by design, and it is the lesson from §5.1: the precedent
+started at 31 usable bits, outgrew them, and now serializes permissions as decimal strings
+with a documented recommendation to use a big-integer library. We take the ceiling now.
+
+When 48 bits run out, the answer is **not** a wider integer. It is a second, separately named
+set (`caps2`) with its own explicit semantics, or a capability that is a scoped setting rather
+than a bit. Fixed width means no big-integer dependency on any client, native `&`/`|` in the
+database, and `i64` in Rust.
+
+Proposed initial capabilities (our names, our groupings — 24 of 48 used):
+
+```
+// space-scoped (0..15)
+ 0  SPACE_ADMIN          all capabilities; see §12.3 for how it interacts with grants
+ 1  SPACE_EDIT           rename, icon, gate
+ 2  ROOM_MANAGE          create / edit / delete / reorder rooms and shelves
+ 3  ROLE_MANAGE          create / edit / delete / reorder roles, assign roles
+ 4  GRANT_MANAGE         edit channel-level grant rules
+ 5  INVITE_CREATE
+ 6  INVITE_MANAGE        list and revoke others' invites
+ 7  MEMBER_KICK
+ 8  MEMBER_BAN
+ 9  MEMBER_MUTE          time-limited mute
+10  MEMBER_RENAME        change others' nicknames
+11  NICK_SELF            change own nickname
+12  AUDIT_VIEW
+13  EMOJI_MANAGE
+14  WEBHOOK_MANAGE
+15  (reserved)
+
+// channel-scoped (16..31)
+16  CH_VIEW              see the channel exists and read live posts
+17  CH_HISTORY           read posts from before you could view (§12.3 note)
+18  CH_POST
+19  CH_POST_THREAD       post in a thread of this room
+20  CH_THREAD_CREATE
+21  CH_ATTACH
+22  CH_EMBED             let our server unfurl your links
+23  CH_MARK_ADD          add an emoji not yet on the post
+24  CH_MARK_JOIN         join an emoji already on the post
+25  CH_POST_EDIT_OWN     (always implicitly held; listed for revocability)
+26  CH_POST_DELETE_OWN   (same)
+27  CH_POST_DELETE_ANY   moderation
+28  CH_PIN
+29  CH_MENTION_BROADCAST @space / @here equivalents
+30  CH_MENTION_ROLE      mention a mentionable role
+31  CH_SLOWMODE_BYPASS
+```
+
+`CH_MARK_ADD` / `CH_MARK_JOIN` makes explicit what §4.3 found implicit in the precedent: the
+distinction between introducing a new reaction and joining an existing one is a genuinely
+useful moderation lever, so it gets two named bits instead of one bit with a documented
+exception.
+
+### 8.6 Model decisions, stated
+
+| # | Decision | Why |
+|---|---|---|
+| D1 | Shelves do not nest | One level covers the real need; nesting multiplies permission-resolution complexity and UI edge cases for little gain. |
+| D2 | One `channel` table, three kinds | Posts, marks, cursors, search, and resume all work identically in rooms, threads, and chats, with no parallel code paths. |
+| D3 | Per-channel `seq`, not global | Ordering becomes a per-channel invariant independent of clocks and of ID generation; pagination and resume share one key. |
+| D4 | Mentions extracted at write time | Read-path fan-out and notification routing need an index, not a parser. Also means a renamed role doesn't change who was pinged historically. |
+| D5 | Soft delete on post, hard delete on `mark` | A deleted post leaves a tombstone so replies and pins stay coherent; a removed reaction has nothing to keep. |
+| D6 | Thread root is a post in the parent room | A thread is a view over a conversation, not a copy. The root post stays in the room timeline. |
+| D7 | No `space_id` on `post` | Reachability is via `channel`. Denormalizing it invites the two columns to disagree. |
+| D8 | `grant_rule` requires `allow & deny = 0` | Removes an entire class of "which wins" question at the schema level. |
+| D9 | Event log is retained 7 days and partitioned | Resume is for minutes-to-hours gaps. Longer gaps resync from state (§13.2). Unbounded logs are an operational trap. |
+
+---
+
+## 9. Architecture overview
+
+Standard, documented, boring Rust. Nothing exotic; every piece is a widely used crate with
+real documentation.
+
+```
+                    ┌─────────────────────────────────┐
+   clients  ────────▶│  edge: TLS, HTTP/2, WS upgrade  │
+  (web, desktop,     │  (reverse proxy / ingress)      │
+   mobile)           └───────────┬─────────────────────┘
+                                 │
+         ┌───────────────────────┼───────────────────────┐
+         ▼                       ▼                       ▼
+   ┌───────────┐          ┌─────────────┐         ┌──────────────┐
+   │ hearth-api│          │hearth-gate  │         │ hearth-media │
+   │ axum REST │          │ WebSocket   │         │ upload/serve │
+   └─────┬─────┘          └──────┬──────┘         └──────┬───────┘
+         │                       │                       │
+         │   ┌───────────────────┴──────────┐            │
+         │   │  Redis: pub/sub fan-out,     │            │
+         │   │  presence, rate-limit state  │            │
+         │   └───────────────────┬──────────┘            │
+         ▼                       ▼                       ▼
+   ┌──────────────────────────────────────┐      ┌───────────────┐
+   │        PostgreSQL (primary + RR)     │      │ object store  │
+   │  state of record + event log         │      │ (S3-compatible)│
+   └──────────────┬───────────────────────┘      └───────────────┘
+                  │
+                  ▼
+         ┌──────────────────┐
+         │  hearth-worker   │  notifications, unfurls, media
+         │  (queue consumer)│  derivatives, search maintenance,
+         └──────────────────┘  retention jobs
+```
+
+### 9.1 Crate layout
+
+A Cargo workspace. Domain logic does not depend on the web framework; this is the one
+architectural rule worth enforcing from day one.
+
+```
+hearth/
+├── crates/
+│   ├── hearth-domain/     pure types + invariants. no tokio, no sqlx, no axum.
+│   │                      capability bitset, authz decision fn, validation, errors.
+│   ├── hearth-proto/      wire DTOs + event envelopes. serde. versioned. no deps on store.
+│   ├── hearth-store/      sqlx repositories, migrations, transactions. depends on domain.
+│   ├── hearth-bus/        publish/subscribe over Redis; trait-abstracted for test doubles.
+│   ├── hearth-api/        axum router, extractors, handlers, OpenAPI. the REST binary.
+│   ├── hearth-gate/       WebSocket gateway: sessions, heartbeat, resume, fan-out.
+│   ├── hearth-worker/     background jobs.
+│   ├── hearth-media/      upload handling, validation, derivative generation.
+│   └── hearth-testkit/    fixtures, fake clock, fake bus, test harness.
+└── clients/
+    └── hearth-web/        web client (framework TBD; not this phase)
+```
+
+### 9.2 Chosen crates, and why
+
+| Concern | Crate | Reason |
+|---|---|---|
+| Async runtime | `tokio` (multi-thread) | The default; everything below targets it. |
+| HTTP server | `axum` | Tower-based, typed extractors, excellent docs, minimal magic. |
+| Middleware | `tower`, `tower-http` | Timeouts, concurrency limits, tracing, CORS, compression — all off the shelf. |
+| Database | `sqlx` (Postgres, with `macros`) | Compile-time-checked SQL against a real schema, no ORM indirection. |
+| Migrations | `sqlx::migrate!` | Embedded, ordered, checksummed. One tool, not two. |
+| Pooling | `sqlx::PgPool` | Sufficient; a pooler can sit in front later if needed. |
+| WebSocket | `axum::extract::ws` + `tokio-tungstenite` | Same server, same middleware, same auth. |
+| Serialization | `serde`, `serde_json` | Wire format is JSON at v1 (§10.3). |
+| IDs | `uuid` with `v7` | §8.2. |
+| Password hashing | `argon2` (Argon2id) | A modern memory-hard KDF, RustCrypto, well documented. |
+| Tokens | `jsonwebtoken` (EdDSA/Ed25519) | Short-lived access tokens only; refresh is opaque (§12.1). |
+| TOTP | `totp-rs` | RFC 6238. |
+| Cache / pub-sub | `redis` (with `tokio-comp`) | Fan-out, presence, rate-limit counters. |
+| Rate limiting | `tower-governor` at the edge, plus a Redis token bucket for per-account quotas | Two tiers, because edge limits can't see identity. |
+| Validation | `validator` + domain newtypes | Shape at the boundary, invariants in the type. |
+| Tracing | `tracing`, `tracing-subscriber`, `opentelemetry` | Structured spans end to end. |
+| Metrics | `metrics` + `metrics-exporter-prometheus` | Standard scrape endpoint. |
+| Config | `figment` or `config` | Layered: file, then env, then flags. |
+| Errors | `thiserror` in libraries, `anyhow` only in binaries | The conventional split. |
+| API docs | `utoipa` | OpenAPI generated from the handlers, so it cannot drift. |
+| Tests | `sqlx::test`, `testcontainers`, `insta` | Real Postgres per test, snapshot assertions on wire shapes. |
+| Fuzzing | `cargo-fuzz` on the markup parser and the event decoder | The two places untrusted input meets a parser. |
+
+### 9.3 Patterns
+
+- **Hexagonal-ish, but not dogmatic.** `hearth-domain` is pure and has no I/O. `hearth-store`
+  implements repository traits that the domain declares. Handlers compose: extract → authorize
+  → call domain → persist → publish event → respond. No service-locator, no `Arc<dyn
+  Everything>` god object.
+- **Transactional outbox.** A post insert and its `event` row are written in **one**
+  transaction. The bus publish happens after commit. If the publish fails, a worker sweeps
+  recent committed events and republishes. This is why the event log is a table and not only
+  a Redis stream: the database is the single source of truth about what happened, so an event
+  can never exist without its state change, or vice versa.
+- **Idempotency everywhere on the write path** (§13.4), as a direct consequence of `[DOC]`
+  at-least-once delivery commitment (§13).
+- **Authorization as a pure function** (§12.3) over an explicitly fetched context. Not
+  middleware magic, not a database view — a function that takes a struct and returns a
+  decision, so it is exhaustively unit-testable without a database.
+
+---
+
+## 10. API surface
+
+### 10.1 REST, for state change and bulk read
+
+`/v1`, JSON, cursor-paginated. Representative routes:
+
+```
+POST   /v1/auth/register            POST  /v1/auth/login
+POST   /v1/auth/mfa/verify          POST  /v1/auth/refresh
+POST   /v1/auth/logout              GET   /v1/auth/sessions
+DELETE /v1/auth/sessions/{id}
+
+GET    /v1/me                       PATCH /v1/me/profile
+GET    /v1/me/spaces                GET   /v1/me/chats
+GET    /v1/me/cursors
+
+POST   /v1/spaces                   GET   /v1/spaces/{id}
+PATCH  /v1/spaces/{id}              DELETE /v1/spaces/{id}
+GET    /v1/spaces/{id}/members      DELETE /v1/spaces/{id}/members/{aid}
+POST   /v1/spaces/{id}/bans         DELETE /v1/spaces/{id}/bans/{aid}
+GET    /v1/spaces/{id}/roles        POST  /v1/spaces/{id}/roles
+PATCH  /v1/spaces/{id}/roles/{rid}  PUT   /v1/spaces/{id}/roles/order
+PUT    /v1/spaces/{id}/members/{aid}/roles
+GET    /v1/spaces/{id}/audit
+
+POST   /v1/spaces/{id}/rooms        PATCH /v1/channels/{cid}
+PUT    /v1/channels/{cid}/grants    GET   /v1/channels/{cid}/grants
+GET    /v1/channels/{cid}/effective-caps?account_id=...   -- see §12.7
+
+GET    /v1/channels/{cid}/posts?before=<seq>&limit=50
+GET    /v1/channels/{cid}/posts?around=<seq>&limit=50
+POST   /v1/channels/{cid}/posts                   -- Idempotency-Key required
+PATCH  /v1/posts/{pid}              DELETE /v1/posts/{pid}
+PUT    /v1/posts/{pid}/marks/{emoji}              -- add own mark
+DELETE /v1/posts/{pid}/marks/{emoji}
+GET    /v1/posts/{pid}/marks/{emoji}/accounts
+POST   /v1/channels/{cid}/pins/{pid}
+PUT    /v1/channels/{cid}/cursor    -- {read_seq}
+
+GET    /v1/me/blocks                -- accounts I have blocked
+PUT    /v1/me/blocks/{account_id}   -- block; idempotent
+DELETE /v1/me/blocks/{account_id}   -- unblock; idempotent
+
+POST   /v1/chats                    -- {participant_ids}
+POST   /v1/posts/{pid}/thread       -- create a thread rooted at a post
+
+POST   /v1/spaces/{id}/invites      GET  /v1/invites/{code}   -- preview, unauthenticated
+POST   /v1/invites/{code}/accept    DELETE /v1/invites/{code}
+
+GET    /v1/search?q=...&space_id=...&author_id=...&channel_id=...
+                 &has=attachment|link&before=<iso>&after=<iso>&cursor=...
+
+POST   /v1/uploads                  -- returns a presigned target + asset_id
+```
+
+Pagination is `seq`-based for posts (§8.2) and opaque-cursor for everything else. No
+offset pagination anywhere: it is wrong under concurrent insertion.
+
+### 10.2 Error envelope
+
+One shape, always:
+
+```json
+{ "error": { "code": "cap_denied",
+              "message": "You can't post in this room.",
+              "detail": { "capability": "CH_POST" },
+              "retry_after_ms": null,
+              "trace_id": "0af7651916cd43dd8448eb211c80319c" } }
+```
+
+- `code` is a stable machine string. Clients branch on it, never on `message`.
+- `message` is end-user text, localizable, and never contains internals.
+- `trace_id` is the W3C trace ID, so a user-reported error maps to a server trace.
+
+Initial code set: `unauthenticated`, `mfa_required`, `token_expired`, `cap_denied`,
+`rank_too_low`, `not_found`, `gone`, `conflict`, `idempotency_mismatch`, `validation_failed`,
+`rate_limited`, `slow_mode`, `payload_too_large`, `unsupported_media`, `banned`,
+`gate_unsatisfied`, `upstream_unavailable`, `internal`.
+
+Note on `not_found` vs `cap_denied`: when a member lacks `CH_VIEW`, the API returns
+`not_found`, never `cap_denied` — otherwise the error itself discloses that the room exists
+(§12.6).
+
+### 10.3 Gateway protocol
+
+WebSocket at `/v1/gate?v=1&encoding=json`. JSON at v1; a binary encoding is a v2 concern and
+the `encoding` parameter exists so adding one is not a breaking change.
+
+Frames are `{ "op": <u8>, "t": <string?>, "s": <u64?>, "d": <object?> }`.
+
+| op | Name | Direction | Payload |
+|---|---|---|---|
+| 0 | `HELLO` | S→C | `{heartbeat_ms, resume_window_s, gate_url}` |
+| 1 | `AUTH` | C→S | `{access_token, caps_version, subscribe:[...]}` |
+| 2 | `READY` | S→C | `{session_id, account, spaces[], chats[], cursors[], heads[]}` |
+| 3 | `RESUME` | C→S | `{session_id, access_token, acks:[{stream, id, seq}]}` |
+| 4 | `RESUMED` | S→C | `{replayed_count}` — end of replay |
+| 5 | `RESYNC` | S→C | `{streams:[...], reason}` — gap too large; refetch state |
+| 6 | `BEAT` | C→S | `{acks:[{stream, id, seq}]}` |
+| 7 | `BEAT_ACK` | S→C | `{}` |
+| 8 | `EVENT` | S→C | `{stream, id, seq}` + `t` + `d` |
+| 9 | `SUBSCRIBE` | C→S | `{streams:[...]}` |
+| 10 | `UNSUBSCRIBE` | C→S | `{streams:[...]}` |
+| 11 | `TYPING` | C↔S | `{channel_id}` — ephemeral, never logged |
+| 12 | `PRESENCE` | C↔S | `{status, custom?}` — ephemeral |
+| 13 | `FAULT` | S→C | `{code, message, retryable, retry_after_ms}` |
+
+Differences from the precedent in §6.3, all deliberate:
+
+1. **Heartbeats carry acknowledgements.** `BEAT` includes per-stream high-water marks, so the
+   server always knows what the client actually has, not just what it was sent. Resume
+   becomes exact rather than best-effort, and §13.4's dedupe window shrinks.
+2. **`RESYNC` is a first-class frame.** The precedent conflates "your session is gone,
+   re-identify" with "your gap is too large" via Invalid Session plus a boolean.
+   Distinguishing them lets the client keep its session and refetch only the affected
+   streams, instead of tearing everything down.
+3. **`gate_url` is in `HELLO`,** not in `READY`, so a client being drained learns where to go
+   before authenticating.
+4. **`caps_version` in `AUTH`** lets the server decide whether the client's cached capability
+   semantics are current, and send a full permission snapshot if not.
+
+Close codes, following the §6.3 three-way split (transient / stale-state / permanent) with
+an explicit column, because `[DOC]` says the taxonomy exists to prevent reconnect loops:
+
+| Code | Meaning | Client action |
+|---|---|---|
+| 4400 | malformed frame | reconnect, fresh session; log a client bug |
+| 4401 | auth failed or token expired | refresh the token, then fresh session |
+| 4403 | token valid but account cannot connect (banned, deactivated) | **stop.** do not retry |
+| 4408 | heartbeat timeout | reconnect, resume |
+| 4409 | session superseded by a newer connection | **stop.** do not retry |
+| 4426 | protocol version unsupported | **stop.** prompt for client update |
+| 4429 | command rate limit exceeded | reconnect after `retry_after_ms`, resume |
+| 4500 | server error | reconnect with backoff, resume |
+| 4503 | server draining | reconnect immediately to `gate_url`, resume |
+
+Only 4403, 4409, and 4426 are terminal. Every terminal code corresponds to a user-visible
+state, not a silent stall.
+
+### 10.4 Gateway limits
+
+- 60 client frames per connection per 30s, excluding `BEAT`. Over it: `FAULT` with
+  `retry_after_ms`, then close 4429 on continued violation. `BEAT` is excluded so a
+  rate-limited client can still prove it is alive.
+- 64 KiB per client frame; over it, close 4400.
+- 8 concurrent gateway connections per account; a 9th supersedes the oldest with 4409.
+- Subscriptions are capped at 500 streams per connection; beyond that, the client subscribes
+  lazily per visible channel.
+
+---
+
+## 11. Client architecture (sketch — not this phase)
+
+Recorded only so §13 has something concrete to reconnect *to*.
+
+- **Local store** as the single source of truth for the UI: channels, a windowed slice of
+  posts per channel, marks, cursors, roles, and effective capabilities. The network writes to
+  the store; the UI only ever reads from it.
+- **Outbox** of pending writes, each with its idempotency key and attempt count, persisted
+  across restarts (§13.3).
+- **Three-state post rendering:** `pending`, `confirmed`, `failed`. A pending post is visible
+  immediately, placed after the highest known `seq`, and reconciled when the server assigns
+  its real `seq`.
+- **Capability-driven UI.** Affordances come from effective capabilities (§12.7), so the
+  composer disables itself rather than offering an action that will be refused. The server
+  still enforces; the client merely stops lying to the user.
+- **Original visual identity** (§14).
+
+---
+
+## 12. Authorization rules
+
+### 12.1 Authentication
+
+- Argon2id password hashing. Target parameters benchmarked to ~250 ms on production hardware,
+  recorded with the hash, and re-hashed on login when parameters change.
+- **Access tokens:** Ed25519-signed JWT, 10-minute TTL, carrying `sub` (account), `sid`
+  (session), `jti`, `iat`, `exp`, and `cv` (capability-semantics version). Not stored
+  server-side. Validated with a cached key set; key rotation by `kid`.
+- **Refresh tokens:** opaque, 256 bits of CSPRNG, stored only as a SHA-256 hash, 30-day TTL,
+  **single-use with rotation**. A reused refresh token invalidates the entire `family_id`
+  lineage and logs a security event — the standard reuse-detection pattern, which turns token
+  theft into a detectable event rather than a silent one.
+- **Sign-in responses are uniform.** Unknown identifier and wrong password return the same
+  `code`, same `message`, and same latency (constant-time path, dummy hash on the
+  unknown-identifier branch). This is what §1.1 flagged as worth confirming in the
+  precedent; we do it regardless.
+- **MFA:** TOTP with a ±1 window, plus 10 single-use recovery codes stored hashed. Enabling
+  MFA revokes all other sessions.
+- **Revocation window.** A 10-minute access-token TTL means revocation is not instant. Closing
+  it: the gateway holds a long-lived connection and checks a Redis revocation set on every
+  reconnect and every token refresh, and a `session.revoked` event closes live connections
+  immediately with 4401. The residual exposure is bounded by the TTL on REST only.
+
+### 12.2 Authorization context
+
+Every decision is a pure function over an explicitly loaded struct. No ambient state.
+
+```rust
+pub struct AuthzCtx {
+    pub actor: AccountId,
+    pub space: Option<SpaceCtx>,
+    pub channel: Option<ChannelCtx>,
+}
+pub struct SpaceCtx {
+    pub space_id: SpaceId,
+    pub owner_id: AccountId,
+    pub is_member: bool,
+    pub is_banned: bool,
+    pub muted_until: Option<Timestamp>,
+    pub base_caps: Caps,                 // the base role
+    pub roles: Vec<RoleSnapshot>,        // actor's roles: {id, rank, caps}
+}
+pub struct ChannelCtx {
+    pub channel_id: ChannelId,
+    pub kind: ChannelKind,
+    pub is_explicit_member: Option<bool>, // Some(..) for chat, and for a 'members'
+                                          //   thread; None when access is computed
+    pub parent_visible: Option<bool>,     // thread only: CH_VIEW on the parent room
+    pub role_grants: Vec<GrantRule>,     // rules for the actor's roles, with rank
+    pub member_grant: Option<GrantRule>,
+    pub slow_mode_secs: u32,
+    pub last_post_at: Option<Timestamp>, // actor's own, for slow mode
+}
+```
+
+### 12.3 Resolution algorithm
+
+Our order, with the divergences from `[DOC]` §5.1 marked and justified.
+
+```
+fn resolve(ctx) -> Caps:
+
+  // 0. Hard gates. These are not capabilities and cannot be granted.
+  if ctx.space.is_banned:        return NONE
+  if not ctx.space.is_member:    return NONE
+  if channel is chat and actor not in channel_member:              return NONE
+  if channel is thread and not channel.parent_visible:            return NONE
+  if channel is thread and thread_access = 'members'
+                       and actor not in channel_member:           return NONE
+
+  // 1. Space base.
+  caps = space.base_caps
+  for role in space.roles: caps |= role.caps
+
+  // 2. Owner and admin.
+  if actor == space.owner_id:    caps = ALL
+  else if caps has SPACE_ADMIN:  caps = ALL
+
+  // 3. Channel grants — skipped only for the owner.
+  //    *** DIVERGENCE 1 ***
+  if actor != space.owner_id:
+      // 3a. base-role grant for this channel
+      caps = apply(caps, grant_for(base_role))
+
+      // 3b. role grants, HIGHEST RANK LAST, each applied in full
+      //     *** DIVERGENCE 2 ***
+      for g in role_grants sorted by rank ascending:
+          caps = apply(caps, g)
+
+      // 3c. member-specific grant: most specific, applied last
+      caps = apply(caps, member_grant)
+
+  // 4. Mute. Overrides everything except the owner.
+  if space.muted_until > now and actor != space.owner_id:
+      caps &= (CH_VIEW | CH_HISTORY)
+
+  // 5. Implied denials, applied last so they cannot be re-granted above.
+  if not caps.CH_VIEW:
+      caps &= !(CH_POST | CH_POST_THREAD | CH_THREAD_CREATE | CH_ATTACH | CH_EMBED
+                | CH_MARK_ADD | CH_MARK_JOIN | CH_PIN | CH_MENTION_BROADCAST
+                | CH_MENTION_ROLE | CH_HISTORY)
+  if not caps.CH_POST:
+      caps &= !(CH_ATTACH | CH_EMBED | CH_MENTION_BROADCAST | CH_MENTION_ROLE)
+  if not caps.CH_MARK_ADD and not caps.CH_MARK_JOIN:
+      ; // nothing further implied
+  return caps
+
+fn apply(caps, rule) -> Caps:
+  if rule is none: return caps
+  caps &= !rule.deny     // ck_grant_disjoint guarantees allow & deny == 0
+  caps |= rule.allow
+  return caps
+```
+
+**Divergence 1 — admin does not bypass channel grants.**
+`[DOC]` (§5.1) an `ADMINISTRATOR` holder gets all permissions and channel overwrites are
+skipped entirely. We keep the all-capabilities part but **still apply channel grants** to
+everyone except the space owner. Reason: "admin bypasses all channel rules" makes a private
+room genuinely impossible to build — any admin is in it, always, and a space cannot have a
+moderators-only room that excludes other admins. Only the owner is unconditionally
+unstoppable, and the owner is the one account that can already reassign everything.
+
+Cost, stated plainly: an admin can lock themselves out of a room. Mitigations — the owner can
+always fix it, `GRANT_MANAGE` can always edit grants from the space settings screen (which is
+not itself a channel), and the UI warns before saving a grant that would remove the editor's
+own `CH_VIEW`.
+
+**Divergence 2 — role grants resolve by rank, and the highest rank wins.**
+`[DOC]` (§5.1) all role-level `allow` masks are unioned and all `deny` masks are unioned, then
+applied as one step with deny first — so **allow wins at the role tier regardless of role
+position**, and the docs give that as an explicit worked example. We instead apply each role's
+grant **in rank order, ascending**, so a higher-ranked role's decision overrides a
+lower-ranked one, per bit.
+
+Reason: the documented behavior makes a "muted" role unable to actually mute anyone who holds
+any other role granting `CH_POST` — which is the normal case, since members usually hold
+several roles. Moderators hit this constantly. Under our rule, a high-ranked `Muted` role that
+denies `CH_POST` reliably denies it, and the mechanism is the same `rank` the product already
+uses for who-can-manage-whom, so there is one hierarchy concept, not two.
+
+Cost, stated plainly: resolution is order-dependent, so it cannot be reduced to two
+precomputed masks, and two roles at the same rank would be ambiguous. `ux_role_rank` makes
+rank unique per space, so that case cannot arise. Assumption **I4** (§7.4) is the
+justification for taking this cost, and §5.2's observation pass is how we confirm it. If I4
+turns out false, we revert to the documented union semantics — a change confined to one
+function.
+
+**Kept from the precedent, deliberately:** separating `CH_VIEW` from `CH_HISTORY` (§5.1
+`[INF]`), because read-on-join-only is a real pattern; and applying implied denials last, so
+granting `CH_POST` on a room the member cannot view does not quietly create a write-only
+channel.
+
+### 12.4 Rank rules (who can act on whom)
+
+`rank(actor)` = the maximum `rank` among the actor's roles, or `-1` with no roles. The base
+role is rank `0`. The owner is `+∞`.
+
+```
+assign/remove role R to member M  requires ROLE_MANAGE
+                                   and rank(actor) > R.rank
+                                   and rank(actor) > rank(M)
+edit role R                        requires ROLE_MANAGE and rank(actor) > R.rank
+                                   and the caps being added ⊆ resolve(actor) at space scope
+reorder roles                      requires ROLE_MANAGE; no role may be moved to or above
+                                   rank(actor)
+kick / ban / mute / rename M       requires the matching cap and rank(actor) > rank(M)
+delete any post by M               requires CH_POST_DELETE_ANY; no rank check
+                                   (moderation of content, not of people)
+transfer ownership                 owner only, and requires MFA enabled on the owner account
+```
+
+`[DOC]` (§5.1) the precedent states equivalent rules but phrases them for bot accounts, and
+whether humans are governed identically is `[UNK]`. We apply them uniformly to every actor,
+human or integration, and the "can only grant capabilities you hold" rule is what stops
+privilege escalation through role editing.
+
+The `ux_role_rank` unique index means rank ties are impossible, so every comparison above is
+total. Reordering is an atomic transaction over the whole space's roles.
+
+### 12.5 Chats and threads
+
+- A chat's participants are the authoritative access list. No space roles apply. No
+  administrator of any space can read a chat.
+- 1:1 chats dedupe via `chat_key.participant_digest` = SHA-256 over sorted participant UUIDs,
+  so opening a chat twice reuses one channel.
+- Group chats: 2–16 participants. Any participant may add another unless a creator-only flag
+  is set. Leaving is permanent for that participant; the chat persists for the rest.
+
+#### 12.5.1 Threads — access and membership
+
+Draft 1 left this contradictory: §12.3 required explicit `channel_member` entry to read a
+thread, which silently made every thread private, while nothing said how anyone got added.
+Resolved as follows.
+
+**A thread is public within its room by default.** `channel_member` on a thread is a
+*participation* list used for notification routing and for the "threads you're following"
+view — **it is not an access list.** This is the opposite of a chat, where it is.
+
+```
+view a thread          requires CH_VIEW on the PARENT ROOM, re-checked at read time
+                       plus, if thread_access = 'members', membership in channel_member
+read thread history    requires CH_HISTORY on the parent room
+post in a thread       requires CH_POST_THREAD on the parent room (not CH_POST)
+create a thread        requires CH_THREAD_CREATE + CH_VIEW on the parent room
+```
+
+`channel.thread_access` is `'room'` (default) or `'members'`:
+
+- **`'room'`** — visible to everyone who can view the parent room. `channel_member` affects
+  only notifications.
+- **`'members'`** — visible only to listed members, *in addition to* needing parent-room
+  `CH_VIEW`. Creating one requires `CH_THREAD_CREATE`; it cannot be used to escape the room's
+  permissions, only to narrow them.
+
+**How membership is acquired** (all kinds):
+
+| Path | Effect |
+|---|---|
+| Creating the thread | creator is added |
+| Posting in the thread | author is auto-added |
+| Being @-mentioned in the thread | mentioned account is added, if it can view the thread |
+| Explicitly added by a member with `CH_POST_THREAD` | added; for `'members'` threads this is the only inbound path besides creation |
+| Explicit follow (`PUT /v1/channels/{cid}/membership`) | self-added to a `'room'` thread |
+| Leaving (`DELETE /v1/channels/{cid}/membership`) | removed; for a `'members'` thread this also removes access |
+
+**Parent-room access is always re-checked at read time**, never cached into
+`channel_member`. Losing `CH_VIEW` on a room loses every thread in it immediately, with no
+per-thread cleanup job — and a stale `channel_member` row can therefore never grant access.
+
+Threads are also where §12.6's non-disclosure rules need care: a `'members'` thread must be
+absent from the thread list for non-members, and its name must not appear in the parent
+room's timeline for them. Both get negative tests in Phase 5.
+
+#### 12.5.2 Blocking
+
+Backed by the `block` table (§8.3) and the `/v1/me/blocks` endpoints (§10.1). Blocking is
+**directional in storage, symmetric in effect**: one row means neither account can reach the
+other in a chat.
+
+```
+on POST to a chat channel:
+    if EXISTS (block where {account_id, blocked_id} = any ordered pair
+               of (author, other_participant)):
+        refuse with code "blocked"          -- not cap_denied; a distinct code (§10.2)
+```
+
+Rules:
+
+1. **Chats only.** Blocking does not hide posts in a space room — that is moderation's job,
+   not an individual's, and silently hiding room content breaks conversations for everyone
+   else. A space room post from a blocked account renders collapsed with a reveal control.
+2. **1:1 chats** with a block in either direction are read-only for both sides. History
+   stays; neither can post. The chat is hidden from the blocker's list.
+3. **Group chats** are not dissolved by a block. Both accounts may post; the blocker's client
+   collapses the blocked account's posts locally. Enforcing a posting ban in a group would
+   let one participant mute another for the whole group.
+4. **Blocking removes any pending friend request** in either direction and prevents new ones.
+5. **A new 1:1 chat** cannot be created with a block in either direction: `POST /v1/chats`
+   returns `blocked`.
+6. **Non-disclosure.** The blocked account is never told. `blocked` and "this account cannot
+   receive chats" are the same error code with the same message, so a block is
+   indistinguishable from a privacy setting.
+7. **Not moderation.** Blocking never affects role resolution, visibility of rooms, or
+   mention delivery in rooms. It is a chat-surface control only.
+
+`[OBS] PENDING` (§3) — whether the precedent delivers, hides, or rejects a blocked DM, and
+how it handles group DMs. Rules 2 and 3 are our own choices and the group-chat one in
+particular is worth re-examining after that observation.
+
+- **Storage is not end-to-end encrypted at v1,** and the product will say so plainly rather
+  than implying otherwise. Chats are encrypted at rest and in transit, readable by the
+  service. E2E for chats is a post-v1 design with its own key-management problem; promising
+  it before building it would be the worse choice.
+
+### 12.6 Non-disclosure rules
+
+A member who lacks `CH_VIEW` on a channel must not be able to learn it exists.
+
+1. Channel listings omit it entirely (**I5**, §7.4 — confirm in §2.2's observation pass).
+2. Direct fetch returns `not_found`, never `cap_denied` (§10.2).
+3. Search filters by effective capability **before** ranking, not after, so result counts
+   cannot be used to probe. Specifically: the search query joins against the set of channels
+   the actor can view, computed per query; it never filters a superset afterwards.
+4. Mention autocomplete and member lists are scoped to the channel in view.
+5. A post quoted by a `reply_to_id` from a channel the actor cannot view renders as
+   "unavailable", with no author, no body, no timestamp.
+6. Audit entries referencing an invisible channel show the action but not the channel name.
+7. Shelves containing only invisible rooms are omitted — a visible empty shelf is itself a
+   disclosure.
+8. `mention_count` and unread badges are never computed for invisible channels.
+
+Each of these gets an explicit integration test asserting the *negative* — that the name does
+not appear in the response body — because this is the class of bug that reviews miss.
+
+### 12.7 Effective capabilities, exposed
+
+`GET /v1/channels/{cid}/effective-caps?account_id=...` returns the resolved bitset plus a
+**step-by-step trace** of how it was reached: the base, each role contribution, each grant
+applied in order, the mute clamp, and the implied denials.
+
+Requires `GRANT_MANAGE` to query another account; any member may query themselves.
+
+§5.2 asks whether the precedent exposes such a view (`[OBS] PENDING`). We expose it
+regardless, because Divergence 2 makes resolution order-dependent, and order-dependent
+permission systems are unusable without a way to see the order. It is also the client's
+source for capability-driven UI (§11), and it makes the entire resolution path
+black-box-testable.
+
+---
+
+## 13. Offline and reconnect behavior
+
+**At-least-once delivery is Hearth's design choice, not something inherited from any
+precedent.** Our gateway commits to it: every event written to the log is delivered at least
+once to each subscribed session that is live or that resumes within the resume window
+(§13.2), and a session that cannot be served that way is told to `RESYNC` rather than left
+with a silent gap. Duplicates are permitted and expected.
+
+What §6.3 cites from the published docs is narrower and separate: the **resume** design —
+replay from a client-supplied sequence number, terminated by an explicit end-of-replay event.
+That precedent is worth following and §13.2 follows it. The delivery guarantee on top of it
+is ours.
+
+Both halves drive the same two requirements: **idempotency** for duplicates (§13.4), and
+**acknowledgement-carrying heartbeats plus `RESYNC`** for loss (§13.1–§13.2).
+
+### 13.1 Streams and acknowledgement
+
+Three stream kinds, each with its own monotonic `seq`:
+
+| Stream | Carries |
+|---|---|
+| `channel:{id}` | posts, edits, deletes, marks, pins, typing (ephemeral, not logged) |
+| `space:{id}` | roles, grants, rooms, shelves, membership, bans, audit |
+| `account:{id}` | cursors, chat list changes, notification prefs, session events |
+
+A client acknowledges per stream on every `BEAT` (§10.3). The server stores the high-water
+mark per (session, stream) in Redis with the session's TTL. Resume then replays from what the
+client **has**, not from what the server last **sent** — the reason acknowledgements ride on
+heartbeats rather than being a separate frame.
+
+### 13.2 Reconnect ladder
+
+```
+disconnect
+   │
+   ├─ terminal close (4403 banned, 4409 superseded, 4426 version)
+   │     → stop. show a specific user-visible state. no retry.
+   │
+   ├─ 4401 auth
+   │     → refresh the access token
+   │        ├─ refresh succeeds → fresh AUTH, new session
+   │        └─ refresh fails    → sign out, show sign-in
+   │
+   └─ anything else (network drop, 4408, 4429, 4500, 4503, no close code at all)
+         → backoff, then RESUME with stored session_id + acks
+              ├─ RESUMED      → replay applied; banner clears; no reload
+              ├─ RESYNC       → refetch affected streams from REST, keep session
+              └─ 4401/4400    → fresh AUTH, full state load
+```
+
+**Backoff:** full jitter — `delay = random(0, min(cap, base * 2^attempt))` with `base` 500 ms
+and `cap` 30 s, reset on a successful `RESUMED` or `READY`. Full jitter rather than
+exponential-with-jitter because it is the variant that actually avoids reconnect
+thundering-herds. `[DOC]` the precedent applies the same reasoning to the *first heartbeat*,
+multiplying the interval by a random factor in [0,1) to spread clients out; we apply it to
+reconnects, where the herd is far larger.
+
+**No-close-code disconnects resume.** `[DOC]` the precedent treats a disconnect with no close
+code as resumable, and that is right — it is the signature of a network drop, which is the
+most common case of all.
+
+**Clean close destroys the session, deliberately.** WebSocket 1000/1001 from the client means
+"I am leaving" and invalidates the session. A client that wants to resume must close
+abnormally. `[DOC]` this is precisely the precedent's rule, and it is the right encoding: the
+close code carries intent, so the server does not have to guess.
+
+**Resume window (D9):** the event log is retained **7 days**, but a session's resume window is
+**30 minutes** of idle time, after which the session record expires and the client must
+re-`AUTH`. Within the window, a gap larger than **2,000 events on one stream**, or **20,000
+across all streams**, triggers `RESYNC` for the affected streams rather than a replay —
+refetching 50 posts is cheaper than replaying 5,000 events, and it bounds worst-case replay
+cost. The numbers are first guesses to be tuned against real distributions.
+
+**Server draining:** before shutdown the gateway sends `HELLO`-provided `gate_url` targets via
+`FAULT`, then closes 4503. Clients reconnect immediately, without backoff, since the server
+asked them to.
+
+### 13.3 Offline writes — the outbox
+
+Reads come from the local store, so the app is browsable offline. Writes queue.
+
+```
+user acts
+   │
+   ├─ validate locally (length, capability from §12.7, slow mode)
+   │     fails → refuse now, inline, no queue entry
+   │
+   └─ append to outbox: {idem_key: uuid_v7(), op, payload, attempts: 0}
+         │
+         ├─ render optimistically: post in `pending` state
+         │
+         └─ drain when connected, in order per channel
+               ├─ 2xx          → `confirmed`; replace local id with server id + seq
+               ├─ 409 idem     → already applied; adopt the server's post; `confirmed`
+               ├─ 4xx terminal → `failed`; show the reason; offer retry or discard
+               └─ 5xx / network→ keep; retry with the §13.2 backoff
+```
+
+- **Per-channel ordering.** The outbox drains one channel's writes sequentially so two posts
+  sent offline arrive in the order typed. Different channels drain concurrently.
+- **Persisted across restarts.** A queued post survives quitting the app. On launch, pending
+  posts are shown as pending, not silently dropped.
+- **Bounded.** 200 entries or 7 days per channel, whichever first; beyond that the oldest
+  pending writes are marked `failed` with an explicit reason rather than retried forever.
+- **Marks and cursors are last-write-wins, not queued.** A reaction toggled offline resolves
+  to its final state; replaying each toggle would be absurd. Cursors likewise: only the
+  highest `read_seq` is sent.
+- **Edits and deletes of a still-pending post** collapse into the queued entry rather than
+  queueing a second operation against an ID the server has never seen. A delete of a pending
+  post removes the entry outright.
+
+Whether the precedent echoes optimistically at all is assumption **I1** (§7.4), `[OBS]
+PENDING` in §4.1. If it does not, this design still stands — it is a better experience — but
+the pending/failed visual states need design work we would otherwise copy the shape of.
+
+### 13.4 Idempotency
+
+Because our delivery commitment is at-least-once in both directions (§13):
+
+- **Writes.** `POST /v1/channels/{cid}/posts` requires an `Idempotency-Key` header, a UUIDv7
+  generated by the client at compose time. `ux_post_idem` on `(channel_id, author_id,
+  idem_key)` makes a duplicate submission return the **original** post with `409 conflict`
+  and code `idempotency_mismatch` only if the body differs; identical bodies return `200` with
+  the original post. Keys are retained 7 days. Every mutating endpoint accepts the header;
+  it is required only where a duplicate is user-visible.
+- **Reads / events.** Clients key received events by `(stream, seq)` and discard any `seq` not
+  greater than their high-water mark. Applying an event twice must be a no-op by
+  construction: posts are keyed by ID, marks by `(post, account, emoji)`, cursors are
+  max-merged. No event handler does a relative update (`count += 1`) — every one sets absolute
+  state, which is what makes replay safe.
+- **Workers.** Job consumers are idempotent on `(event_stream, event_seq)` via a processed-set
+  with a 7-day TTL, so a redelivered notification job does not double-send a push.
+
+### 13.5 Degraded states, user-visible
+
+Each is a defined state with its own copy, not an exception trace:
+
+| State | Trigger | Shown as |
+|---|---|---|
+| `connecting` | first connect, or reconnect in progress | subtle bar, attempt count after 3 tries |
+| `offline` | no connection, backoff active | persistent bar; composer stays enabled, writes queue |
+| `resyncing` | `RESYNC` received | brief indicator on the affected channel only |
+| `history_gap` | resume window exceeded for a channel | explicit divider in the timeline with a "load" action |
+| `throttled` | slow mode or rate limit | countdown on the send control, composer stays editable |
+| `send_failed` | terminal 4xx on an outbox entry | inline on the post, with the reason and retry/discard |
+| `access_lost` | kicked, banned, or room deleted while open | replaces the pane; never a blank screen |
+| `update_required` | close 4426 | blocking notice with an update action |
+
+The invariants: **never a blank pane, never a raw error code, never a silent stall**, and
+`history_gap` is always visible rather than quietly showing an incomplete timeline. §6.2's
+observation pass exists mostly to pressure-test this table against a mature product's.
+
+---
+
+## 14. Branding and UI
+
+- **Name:** working title **Hearth**. Trademark clearance is a prerequisite before any public
+  use; treat the name as provisional.
+- **Identity:** original wordmark and icon, commissioned or generated for this project. No
+  resemblance to any existing chat product's mark, silhouette, or color.
+- **Palette:** our own, built from a single accent plus a neutral ramp, with light and dark
+  themes derived from the same tokens. Explicitly **not** a blurple/indigo-on-dark-grey scheme.
+- **Type:** an open-licensed family (e.g. Inter or Source Sans 3) with licensing recorded in
+  `THIRD_PARTY.md`.
+- **Icons:** one open-licensed set, or original, with the license recorded.
+- **Sounds:** original or clearly-licensed; none sampled from any existing product.
+- **Copy:** written from scratch. No string lifted from any product's UI, including error and
+  empty-state text.
+- **Layout:** industry-standard chat conventions are used — a navigation rail, a channel list,
+  a message timeline, a composer, a member list — because they are genre conventions, not
+  anyone's trade dress. Specific spacing, density, component shapes, motion, and
+  information hierarchy are ours. Three concrete departures already planned: a single unified
+  conversation list that merges spaces and chats by recency; threads as an inline expandable
+  region rather than a side panel; and the capability trace from §12.7 surfaced as a
+  user-facing "why can't I post here?" explainer.
+- **Accessibility as a gate, not a polish pass:** WCAG 2.2 AA contrast, full keyboard
+  operation, visible focus, screen-reader labels on every control, respect for
+  `prefers-reduced-motion`, and no meaning conveyed by color alone. Verified per phase, not at
+  the end.
+
+---
+
+## 15. MVP implementation plan
+
+Each phase ends in something demonstrably working. No phase is "infrastructure only".
+
+### Phase 0 — Foundations (~1 week)
+
+Cargo workspace per §9.1. Postgres and Redis via docker-compose. `sqlx::migrate!` wired.
+`tracing` + `metrics` + `/healthz` + `/readyz`. Error envelope (§10.2) as a typed
+`ApiError`. CI: `fmt`, `clippy -D warnings`, `test`, `cargo deny`, migration round-trip.
+`hearth-testkit` with a fake clock and a fake bus.
+**Done when:** CI is green and a request produces a trace-correlated structured log.
+
+### Phase 1 — Identity (~1.5 weeks)
+
+Register, login, refresh rotation with reuse detection, logout, session list and revocation.
+Argon2id. TOTP enrolment and verification plus recovery codes. Profile read and update.
+Uniform sign-in errors with a constant-time path.
+**Done when:** two accounts exist, each can sign in, rotate tokens, enumerate and revoke their
+own sessions; a replayed refresh token provably kills its family; register/login timing is
+indistinguishable between unknown-identifier and wrong-password.
+
+### Phase 2 — Spaces, rooms, posts (~2 weeks)
+
+Space create/edit/delete. Shelves and rooms. The `channel` abstraction (§8.3). Post create,
+edit, delete, with per-channel `seq` assignment inside the insert transaction. `seq`-based
+pagination, `before` and `around`. The transactional outbox writing `event` rows. Idempotency
+on post create.
+**Done when:** two accounts post in a shared room over REST, pagination is stable under
+concurrent inserts, and every post has a matching `event` row written in the same transaction.
+
+### Phase 3 — Gateway (~2 weeks)
+
+WebSocket per §10.3: `HELLO`/`AUTH`/`READY`, heartbeats with acknowledgements, Redis fan-out,
+subscribe/unsubscribe, `RESUME` with replay and `RESUMED`, `RESYNC` on oversized gaps, the
+full close-code taxonomy, frame and connection limits, `TYPING` and `PRESENCE` as ephemeral.
+**Done when:** account A posts and account B sees it live; killing B's socket for 5 minutes and
+resuming replays exactly the missed posts, with no duplicates and no gaps; a 10,000-event gap
+produces `RESYNC` instead of a replay; each close code produces the documented client action.
+
+### Phase 4 — Roles and grants (~2 weeks)
+
+Roles with ranks and capability bitsets. Role assignment. `grant_rule` with the disjointness
+constraint. The §12.3 resolver as a pure function in `hearth-domain`. Rank rules (§12.4).
+Non-disclosure rules (§12.6) with negative tests. `effective-caps` with its trace (§12.7).
+Audit log.
+**Done when:** a hidden room is absent from listings, returns `not_found` on direct fetch, is
+absent from search, and renders as "unavailable" when quoted — each asserted by a test on
+response **bodies**; a high-ranked `Muted` role reliably denies posting to a member who holds
+a lower-ranked posting role (Divergence 2); and the resolver has exhaustive unit tests with
+no database.
+
+### Phase 5 — Chats and threads (~1.5 weeks)
+
+1:1 and group chats with `chat_key` dedupe. The `block` table and `/v1/me/blocks` endpoints,
+with the §12.5.2 rules. Threads rooted at a post, `thread_access` of `'room'` and `'members'`,
+the six membership-acquisition paths, and parent re-check at read time.
+**Done when:** a chat between A and B is unreachable from any space role including the space
+owner's, confirmed by test; a thread loses access the instant its parent room does, with a
+stale `channel_member` row proven not to grant access; a `'members'` thread is absent from
+non-members' thread lists and its name absent from the parent timeline (negative tests); a
+block makes a 1:1 chat read-only in both directions and is indistinguishable from a privacy
+setting to the blocked account.
+
+### Phase 6 — Marks, pins, read state, notifications (~1.5 weeks)
+
+Marks with the add/join split (§8.5). Pins. Cursors with max-merge. Write-time mention
+extraction. Notification preference resolution (global → space → channel) and `mention_count`
+maintenance. Worker-driven delivery with idempotent job consumption.
+**Done when:** unread and mention state is consistent across two signed-in devices for one
+account; a mention in a muted channel behaves per the resolved preference; a redelivered
+notification job sends once.
+
+### Phase 7 — Search (~1.5 weeks)
+
+Postgres full-text to start: `tsvector` column, GIN index, `websearch_to_tsquery`, filters per
+§10.1, `ts_rank_cd` ranking, cursor pagination, jump-to-context via `around`.
+Capability filtering applied **inside** the query (§12.6.3).
+**Done when:** search never returns a post from a channel the actor cannot view — asserted
+against a deliberately adversarial fixture — and a deleted post leaves the results
+immediately.
+Deferred: an external index. Postgres FTS is adequate well past MVP and adding OpenSearch
+early buys an operational burden before there is traffic to justify it.
+
+### Phase 8 — Media (~1 week)
+
+Presigned uploads, server-side type sniffing (never trusting `Content-Type` or the filename),
+size caps, image derivative generation in the worker, a `scan_state` gate before an attachment
+becomes visible, signed delivery URLs.
+**Done when:** a mislabelled file is rejected by content sniffing, not by extension; an
+attachment is invisible until `scan_state = 'clean'`.
+
+### Phase 9 — Client and offline (~3 weeks)
+
+Web client with the local store, the persisted outbox (§13.3), three-state post rendering, the
+reconnect ladder (§13.2), the degraded-state table (§13.5), capability-driven affordances, and
+the §14 identity.
+**Done when:** with the network off, the app is browsable, three posts can be composed, and on
+reconnect all three arrive in order exactly once; every state in §13.5 is reachable in a demo
+script; a hard quit with pending writes loses nothing.
+
+### Phase 10 — Hardening (~2 weeks)
+
+Two-tier rate limiting. `cargo-fuzz` on the markup parser and the event decoder. Load test of
+the gateway: target 10k concurrent connections per instance, measuring fan-out latency at
+p50/p99. Backup and point-in-time-recovery drill, including a restore rehearsal. Retention
+jobs for the event log and idempotency keys. Accessibility audit. Threat model review.
+`audit_release_exposure` run against **our own** binaries to check for leaked symbols or
+embedded secrets.
+**Done when:** the load target is met with p99 fan-out under 250 ms, a restore drill succeeds
+from backup alone, and the accessibility audit passes AA.
+
+**Total: roughly 19 weeks of focused work for one developer**, server-heavy. The client phase
+is the least certain estimate by a wide margin.
+
+### Explicitly out of MVP scope
+
+Voice and video. Stage/broadcast rooms. Forum rooms. Screen sharing. Bots, an app platform,
+or slash commands. Webhooks beyond the schema placeholder. Custom emoji packs. Stickers.
+Polls. Federation. E2E-encrypted chats. Moderation automation. Mobile clients. Payments.
+Scheduled posts. Message translation.
+
+Each is a real product, not a feature. The `channel` abstraction (§8.6 D2) and the capability
+bitset (§8.5) are the two places where that future growth was designed for, and they are the
+two places to look before adding any of it.
+
+---
+
+## 16. Open questions for you
+
+Answers change the design, so they are worth settling before Phase 0.
+
+1. **Scale target.** Tens of users, or tens of thousands? The §9 architecture is sized for low
+   tens of thousands of concurrent connections. A smaller target would let Phase 3 drop Redis
+   and fan out in-process, saving real time.
+2. **Self-hosted or managed?** Self-hosting makes the operational surface a product
+   requirement and pushes toward a single-binary deployment with embedded defaults.
+3. **Divergence 2 (§12.3) — keep or revert?** It is the most consequential deliberate
+   difference in the design. I recommend keeping it, but it rests on assumption **I4**, which
+   §5.2's observation pass is designed to test.
+4. **Read state server-side (§8.4, assumption I3)?** Client-local read state would be
+   significantly cheaper and would shrink Phase 6.
+5. **Threads in MVP at all?** Phase 5 could ship chats only and defer threads, saving ~1 week.
+   The `channel` abstraction means adding them later is genuinely cheap.
+6. **Web client framework** for Phase 9 — or a native client, which changes that estimate
+   substantially.
+7. **Name.** "Hearth" is a working title with no trademark clearance behind it.
+8. **Observation session (§7.6)** — do you want to run it, and when? 132 `[OBS] PENDING` items
+   are waiting on it. Phases 0–2 do not depend on any of them; Phase 4 depends on §5.2, and
+   Phase 9 depends on §6.2.
+
+---
+
+## 17. Approval
+
+This spec is **not approved**. No application code has been written. Nothing in §8–§15 will be
+implemented until you say so.
+
+When you approve, please also answer §16 — or say "defaults" and I will proceed with: scale
+target low tens of thousands, self-hosted-capable single binary, Divergence 2 kept, read state
+server-side, threads included, and Phases 0–2 started while §7.6 stays pending.
+
+### Change log
+
+| Draft | Date | Change |
+|---|---|---|
+| 1 | 2026-12-06 | Initial. `[DOC]` from S1–S5. All `[OBS]` pending; no observation session run. |
+| 2 | 2026-12-06 | Review fixes. §8.3 table order corrected so every FK target precedes its referrer (`asset` moved ahead of `profile`/`space`); `channel.root_post_id` FK actually declared, as a deferrable post-hoc `ALTER`. §12.5 split: threads are room-public by default with `channel_member` as a participation list, plus a `'members'` mode and six membership paths — Draft 1 made every thread accidentally private and never said how anyone joined. §12.3 step 0 and `ChannelCtx` updated to match. `block` table, `/v1/me/blocks` endpoints and §12.5.2 rules added; Draft 1 described blocking with nothing behind it. `[OBS] PENDING` count corrected from "~95" to the actual 132. Draft 1's claim that the docs establish an at-least-once bus withdrawn: the cited text describes *no* delivery guarantee, at-least-once is now stated as Hearth's own commitment, and the docs are cited only for resume behavior. §0.6 scope caveat added: S1–S5 document the third-party app platform, not the first-party client. |
+| 3 | 2026-12-17 | Phase 1 (Identity) implemented. Three corrections to this spec, all made because the code forced the question. (a) §12.1 described an MFA login without saying what carries state between the password step and the code step; implemented as a **typed, 5-minute JWT challenge** with an explicit `typ` claim, so a challenge is structurally unable to authorize a request — recorded here as a design addition, not a pre-existing fact. (b) §12.1's TOTP "±1 step" tolerance left a replay window inside that tolerance; closed with `account.mfa_last_step` and a conditional `UPDATE`, which also makes two concurrent sign-ins unable to both win. (c) The store layer initially compared session expiry against PostgreSQL `now()` while `refresh::decide` used the injected clock — two clocks for one rule, identical in production and divergent under test. Every store query now takes time as a parameter. Migration `0002_mfa_recovery.sql` adds `recovery_code`, `account.mfa_last_step`, and `security_event`. Registration's email-collision response is a **known enumeration vector**, documented in `handlers.rs::register` rather than quietly shipped: closing it needs email delivery, which no phase yet covers. |

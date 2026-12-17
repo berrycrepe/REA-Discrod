@@ -1,0 +1,38 @@
+[package]
+name = "hearth-domain"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+# Cryptography lives here rather than in a web crate because it is pure computation with no
+# I/O: hashing a password, signing a claim and verifying a TOTP code are all functions of
+# their inputs. That keeps every security property in RECON_SPEC.md §12.1 unit-testable with
+# no database and no runtime, which is the whole reason this crate exists (§9.1).
+argon2 = { workspace = true }
+password-hash = { workspace = true }
+jsonwebtoken = { workspace = true }
+ed25519-dalek = { workspace = true }
+pkcs8 = { workspace = true }
+totp-rs = { workspace = true }
+rand = { workspace = true }
+sha2 = { workspace = true }
+chacha20poly1305 = { workspace = true }
+base64 = "0.22.1"
+subtle = { workspace = true }
+base32 = { workspace = true }
+hex = { workspace = true }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+serde_json = { workspace = true }
+# Used only to hand-assemble forged tokens in the JWT attack tests.
+base64 = "0.22.1"

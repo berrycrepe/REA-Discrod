@@ -1,0 +1,59 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: hearth
+          POSTGRES_PASSWORD: hearth
+          POSTGRES_DB: hearth_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U hearth -d hearth_test"
+          --health-interval 2s --health-timeout 3s --health-retries 15
+    env:
+      HEARTH_TEST_DATABASE_URL: postgres://hearth:hearth@localhost:5432/hearth_test
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: rustup show && rustup component add rustfmt clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Clippy (redis-bus feature)
+        run: cargo clippy -p hearth-bus --features redis-bus --all-targets -- -D warnings
+
+      # Includes crates/hearth-store/tests/migrations.rs, which applies the schema to an
+      # empty database and then re-applies it, proving both that it works and that nobody
+      # has edited an already-applied migration (sqlx checksums each file).
+      - name: Test
+        run: cargo test --workspace
+
+      - name: Build release
+        run: cargo build --workspace --release
+
+  supply-chain:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@cargo-deny
+      - run: cargo deny check

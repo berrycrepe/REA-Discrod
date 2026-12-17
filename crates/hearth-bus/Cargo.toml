@@ -1,0 +1,32 @@
+[package]
+name = "hearth-bus"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Redis is optional so the workspace builds, tests, and runs CI with no broker present.
+# The in-process bus is a first-class implementation, not a stub: a single-instance
+# deployment (RECON_SPEC.md §16 q1/q2) can use it in production.
+default = []
+redis-bus = ["dep:redis", "dep:futures-util"]
+
+[dependencies]
+hearth-domain = { workspace = true }
+async-trait = "0.1.86"
+serde = { workspace = true }
+uuid = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+redis = { workspace = true, optional = true }
+futures-util = { version = "0.3.31", default-features = false, optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros", "time", "sync"] }
+
+[lints]
+workspace = true

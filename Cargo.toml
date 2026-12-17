@@ -1,0 +1,94 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/hearth-domain",
+    "crates/hearth-proto",
+    "crates/hearth-store",
+    "crates/hearth-bus",
+    "crates/hearth-api",
+    "crates/hearth-gate",
+    "crates/hearth-worker",
+    "crates/hearth-media",
+    "crates/hearth-testkit",
+]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+rust-version = "1.78"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[workspace.dependencies]
+# --- async runtime / web ---
+tokio = { version = "1.44.2", features = ["rt-multi-thread", "macros", "signal", "time", "sync"] }
+axum = { version = "0.7.9", features = ["ws", "macros"] }
+tower = { version = "0.5.2", features = ["timeout", "limit", "load-shed", "util"] }
+tower-http = { version = "0.6.2", features = ["trace", "cors", "compression-gzip", "request-id", "timeout", "limit"] }
+hyper = "1.6.0"
+
+# --- data ---
+sqlx = { version = "0.8.3", default-features = false, features = [
+    "runtime-tokio-rustls", "postgres", "uuid", "chrono", "json", "macros", "migrate",
+] }
+redis = { version = "0.27.6", default-features = false, features = ["tokio-comp", "connection-manager"] }
+
+# --- serialization / types ---
+serde = { version = "1.0.217", features = ["derive"] }
+serde_json = "1.0.138"
+uuid = { version = "1.12.1", features = ["v7", "serde"] }
+chrono = { version = "0.4.39", default-features = false, features = ["std", "clock", "serde"] }
+
+# --- crypto / auth ---
+argon2 = { version = "0.5.3", features = ["std"] }
+password-hash = { version = "0.5.0", features = ["std"] }
+jsonwebtoken = "9.3.0"
+totp-rs = { version = "5.6.0", features = ["gen_secret", "otpauth"] }
+rand = "0.8.5"
+sha2 = "0.10.8"
+chacha20poly1305 = { version = "0.10.1", features = ["std"] }
+subtle = "2.6.1"
+# Keypair generation: jsonwebtoken signs and verifies but cannot mint keys.
+ed25519-dalek = { version = "2.1.1", features = ["pkcs8", "pem", "rand_core"] }
+# Depended on directly: ed25519-dalek re-exports most of pkcs8 but not `LineEnding`, and
+# relying on a transitive re-export chain for a type in our own signatures is fragile.
+pkcs8 = { version = "0.10.2", features = ["pem"] }
+base32 = "0.5.1"
+hex = "0.4.3"
+
+# --- observability ---
+tracing = "0.1.41"
+tracing-subscriber = { version = "0.3.19", features = ["env-filter", "json"] }
+metrics = "0.24.1"
+metrics-exporter-prometheus = { version = "0.16.0", default-features = false }
+
+# --- errors / config / docs ---
+thiserror = "2.0.11"
+anyhow = "1.0.95"
+figment = { version = "0.10.19", features = ["toml", "env"] }
+utoipa = { version = "5.3.1", features = ["axum_extras", "uuid", "chrono"] }
+
+# --- internal ---
+hearth-domain = { path = "crates/hearth-domain" }
+hearth-proto = { path = "crates/hearth-proto" }
+hearth-store = { path = "crates/hearth-store" }
+hearth-bus = { path = "crates/hearth-bus" }
+hearth-testkit = { path = "crates/hearth-testkit" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+todo = "warn"
+dbg_macro = "warn"
+print_stdout = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

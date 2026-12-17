@@ -1,0 +1,36 @@
+# Development dependencies. The server itself runs on the host via `cargo run`, so a code
+# change does not mean an image rebuild.
+#
+# A local Postgres works just as well — see README.md. This file exists so the stack is
+# reproducible for someone who does not already have one.
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: hearth
+      POSTGRES_PASSWORD: hearth
+      POSTGRES_DB: hearth_dev
+      # Faster startup for a throwaway database; never use for anything you keep.
+      POSTGRES_INITDB_ARGS: "--data-checksums"
+    ports: ["5433:5432"]   # 5433 so it cannot collide with a host Postgres on 5432
+    volumes:
+      - hearth_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hearth -d hearth_dev"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  redis:
+    image: redis:7-alpine
+    # Only needed for the `redis-bus` feature; the default build fans out in-process.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports: ["6380:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  hearth_pgdata:

@@ -1,0 +1,18 @@
+//! The REST surface. RECON_SPEC.md §10.1.
+//!
+//! Phase 0 ships the frame: configuration, observability, liveness and readiness, and the
+//! error envelope wired into axum. The resource routes land in Phases 1 onward.
+
+#![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used, clippy::panic))]
+
+pub mod auth;
+pub mod config;
+pub mod error;
+pub mod health;
+pub mod observability;
+pub mod router;
+pub mod state;
+
+pub use config::Config;
+pub use error::ApiError;
+pub use state::AppState;

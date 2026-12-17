@@ -1,0 +1,51 @@
+[package]
+name = "hearth-api"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "hearth-api"
+path = "src/main.rs"
+
+[dependencies]
+hearth-domain = { workspace = true }
+hearth-proto = { workspace = true }
+hearth-store = { workspace = true }
+hearth-bus = { workspace = true }
+axum = { workspace = true }
+tower = { workspace = true }
+tower-http = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+metrics = { workspace = true }
+metrics-exporter-prometheus = { workspace = true }
+figment = { workspace = true }
+anyhow = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+sqlx = { workspace = true }
+utoipa = { workspace = true }
+async-trait = "0.1.86"
+
+[dev-dependencies]
+hearth-testkit = { workspace = true }
+# Jail — isolated cwd + env for the config tests — lives behind figment's "test" feature.
+figment = { workspace = true, features = ["test"] }
+tower = { workspace = true, features = ["util"] }
+http-body-util = "0.1.2"
+hearth-bus = { workspace = true }
+hearth-store = { workspace = true }
+sqlx = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+
+[lints]
+workspace = true
