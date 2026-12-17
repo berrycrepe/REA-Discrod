@@ -7,7 +7,15 @@
 // This module is compiled separately into each integration-test binary, and each one uses a
 // different subset of it. `dead_code` and `unreachable_pub` therefore fire on items that are
 // very much used — just not by the binary currently being compiled.
-#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic, dead_code, unreachable_pub)]
+#![allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    dead_code,
+    unreachable_pub
+)]
+
+pub mod gate;
 
 use std::sync::Arc;
 
@@ -45,6 +53,7 @@ pub async fn harness() -> Option<Harness> {
         jwt_private_key_pem: None,
         jwt_public_key_pem: None,
         vault_key_base64: None,
+        gate_url: None,
         insecure_fast_hashing: true,
     };
     let state = hearth_api::AppState::new(
@@ -237,6 +246,41 @@ impl Harness {
 /// first hex characters yields the *same* string for everything created in the same
 /// millisecond — which, with tests running in parallel, is most of them. v4 is random
 /// throughout, which is what this needs.
+/// A real server on an ephemeral port.
+///
+/// The in-process router cannot carry a WebSocket, so gateway tests need a listening socket.
+/// Port 0 lets the OS choose, which keeps parallel tests from colliding.
+pub struct Server {
+    pub base: String,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        // Each test owns its server; aborting on drop keeps a failed test from leaving a
+        // listener behind for the rest of the run.
+        self.handle.abort();
+    }
+}
+
+impl Harness {
+    /// Binds this harness's router to a real port.
+    pub async fn serve(&self) -> Server {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let app = self.app.clone();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Server {
+            base: format!("http://127.0.0.1:{}", addr.port()),
+            handle,
+        }
+    }
+}
+
 pub fn unique_handle(tag: &str) -> String {
     let id = uuid::Uuid::new_v4().simple().to_string();
     format!("{tag}{}", &id[..16])

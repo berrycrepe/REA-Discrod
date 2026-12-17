@@ -9,7 +9,18 @@ publish.workspace = true
 [dependencies]
 hearth-domain = { workspace = true }
 hearth-proto = { workspace = true }
+hearth-store = { workspace = true }
+hearth-bus = { workspace = true }
+axum = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync"] }
+futures-util = "0.3.31"
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
 tracing = { workspace = true }
+thiserror = { workspace = true }
+sqlx = { workspace = true }
 
 [lints]
 workspace = true

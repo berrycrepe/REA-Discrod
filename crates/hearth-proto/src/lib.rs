@@ -11,6 +11,7 @@
 #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used, clippy::panic))]
 
 pub mod envelope;
+pub mod frame;
 pub mod gate;
 
 pub use envelope::{ErrorBody, ErrorEnvelope};

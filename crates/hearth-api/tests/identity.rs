@@ -49,6 +49,7 @@ async fn harness() -> Option<Harness> {
         jwt_private_key_pem: None,
         jwt_public_key_pem: None,
         vault_key_base64: None,
+        gate_url: None,
         // Real Argon2 parameters would make this suite take minutes.
         insecure_fast_hashing: true,
     };

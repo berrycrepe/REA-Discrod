@@ -14,6 +14,7 @@ path = "src/main.rs"
 hearth-domain = { workspace = true }
 hearth-proto = { workspace = true }
 hearth-store = { workspace = true }
+hearth-gate = { workspace = true }
 hearth-bus = { workspace = true }
 axum = { workspace = true }
 tower = { workspace = true }
@@ -39,6 +40,8 @@ hearth-testkit = { workspace = true }
 figment = { workspace = true, features = ["test"] }
 tower = { workspace = true, features = ["util"] }
 http-body-util = "0.1.2"
+tokio-tungstenite = "0.24.0"
+futures-util = "0.3.31"
 hearth-bus = { workspace = true }
 hearth-store = { workspace = true }
 sqlx = { workspace = true }

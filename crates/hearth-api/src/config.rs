@@ -53,6 +53,13 @@ pub struct Config {
     /// undecryptable after a restart, so development accounts must re-enrol.
     #[serde(default)]
     pub vault_key_base64: Option<String>,
+    /// Where clients should reconnect, advertised in the gateway's `HELLO`.
+    ///
+    /// Normally unset — a client reconnects to wherever it already was. It exists so a
+    /// draining instance can point clients elsewhere before closing 4503 (§10.3).
+    #[serde(default)]
+    pub gate_url: Option<String>,
+
     /// Use deliberately weak password hashing.
     ///
     /// For integration tests only, where real Argon2 parameters would dominate the runtime.
@@ -180,6 +187,7 @@ mod tests {
             jwt_private_key_pem: None,
             jwt_public_key_pem: None,
             vault_key_base64: None,
+            gate_url: None,
             insecure_fast_hashing: fast,
         };
         use hearth_domain::auth::password::Policy;

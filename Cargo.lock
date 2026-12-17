@@ -851,8 +851,10 @@ dependencies = [
  "axum",
  "chrono",
  "figment",
+ "futures-util",
  "hearth-bus",
  "hearth-domain",
+ "hearth-gate",
  "hearth-proto",
  "hearth-store",
  "hearth-testkit",
@@ -863,6 +865,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "tokio",
+ "tokio-tungstenite",
  "tower",
  "tower-http",
  "tracing",
@@ -915,9 +918,20 @@ dependencies = [
 name = "hearth-gate"
 version = "0.0.1"
 dependencies = [
+ "axum",
+ "chrono",
+ "futures-util",
+ "hearth-bus",
  "hearth-domain",
  "hearth-proto",
+ "hearth-store",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror 2.0.21",
+ "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -937,6 +951,7 @@ dependencies = [
  "hearth-domain",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
  "utoipa",
  "uuid",
 ]

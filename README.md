@@ -7,11 +7,12 @@ Design and recon notes: [RECON_SPEC.md](RECON_SPEC.md). Read §8 (data model), �
 structural — several decisions there are deliberate departures from the obvious choice, and
 each records why.
 
-> **Status: Phases 0–2 of 11 complete.** Accounts, spaces, rooms and messages work over
-> REST. There is **no real-time delivery yet** — the server writes and publishes events, but
-> nothing listens, so clients must poll. Roles, DMs, threads, reactions, search and invites
-> are not implemented. See [What each phase added](#what-each-phase-added) below, and §15 of
-> the spec for the full plan.
+> **Status: Phases 0–3 of 11 complete.** Accounts, spaces, rooms and messages work over
+> REST, and a WebSocket gateway delivers them live with resume-after-disconnect. Roles, DMs,
+> threads, reactions, search and invites are not implemented. Gateway sessions are held **in
+> process**, so resume works within one server and not across a restart or a second instance.
+> See [What each phase added](#what-each-phase-added) below, and §15 of the spec for the full
+> plan.
 
 ## Requirements
 
@@ -89,6 +90,7 @@ Migrations run at startup unless `HEARTH_MIGRATE_ON_START=false`.
 | `GET /v1/channels/:id/posts` | `?before=<seq>` or `?around=<seq>`, `&limit=`. Never offset-paginated. |
 | `POST /v1/channels/:id/posts` | Post. **`Idempotency-Key` header required.** |
 | `PATCH / DELETE /v1/posts/:id` | Edit your own; delete your own or, with the capability, anyone's. |
+| `GET /v1/gate?v=1&encoding=json` | WebSocket gateway. Live events, heartbeats carrying acknowledgements, resume-after-disconnect. |
 | anything else | 404 in the documented error envelope (spec §10.2). |
 
 ### Authorization
@@ -225,11 +227,49 @@ Two rules that are easy to mistake for bugs:
   Removing the row would leave holes in a dense sequence, and a client could not tell a
   deletion from a page it had failed to fetch.
 
+### Phase 3 — The gateway
+
+Live delivery. The REST surface is unchanged; this is what stops clients having to poll.
+
+| New function | What you can now do |
+|---|---|
+| `GET /v1/gate?v=1&encoding=json` | Open a WebSocket. The server sends `HELLO` with its heartbeat interval and resume window before you say anything |
+| `AUTH` → `READY` | Present an access token and a list of streams. `READY` returns your account, your spaces, and the **current head of every stream you got** — so a client knows at once whether its cache is behind |
+| `EVENT` | Receive posts as they happen, each carrying the same per-channel `seq` the REST API paginates by |
+| `BEAT` → `BEAT_ACK` | Stay alive *and* acknowledge what you hold. Acks ride on the heartbeat, which is what makes resume exact |
+| `RESUME` → `EVENT`… → `RESUMED` | Reconnect with your session id and acks; receive exactly what you missed, then `RESUMED` telling you the replay is over |
+| `RESYNC` | Told, instead of a replay, when the gap is too large to be worth replaying — refetch over REST and carry on. The session survives |
+| `SUBSCRIBE` / `UNSUBSCRIBE` | Change streams mid-connection |
+| `TYPING` / `PRESENCE` | Ephemeral signals, never written to the event log |
+| `FAULT` | A problem the connection survives, such as a rate limit, with `retry_after_ms` |
+
+Decisions worth knowing:
+
+- **A clean close destroys the session; a dropped socket does not.** Closing with 1000/1001
+  means "I am leaving", so the close code carries intent and the server never has to guess.
+  Resume is for the network dropping, which arrives with no close code at all.
+- **Resume re-checks permissions on every stream.** Trusting the stored subscription list
+  would keep delivering events from a room the account was removed from while away.
+- **A stream you cannot see is dropped from your subscription, not refused.** One stale room
+  should not cost you the connection; `READY`'s `heads` shows what you actually got.
+- **You are always subscribed to your own account stream**, asked for or not, because session
+  revocations must not be missable by a client that forgot to subscribe.
+- **A ninth connection supersedes your oldest** rather than being refused — a client that
+  leaked connections must still be able to open a working one.
+- Every close code maps to one documented client action (reconnect, re-authenticate, or stop),
+  so a client cannot turn a permanent failure into a reconnect loop.
+
+**Known limitation:** sessions live in process memory. §13.1 of the spec specifies Redis; the
+implementation is a trait with an in-memory store behind it. With more than one gateway
+process, a client reconnecting to a different instance is told to re-authenticate rather than
+resuming. That is visible and correct, but horizontal scaling needs the Redis store first.
+The `redis-bus` feature compiles and lints but is **unexercised** — there is no broker to
+point it at on the development machine.
+
 ### Not implemented yet
 
 | Phase | What is missing |
 |---|---|
-| 3 | **The gateway.** Nothing is pushed to clients — events are written and published, but nothing listens, so clients must poll |
 | 4 | Roles, ranks, per-channel grants, the non-disclosure negative tests, the audit log |
 | 5 | Direct messages and threads |
 | 6 | Reactions, read cursors, notifications, search |

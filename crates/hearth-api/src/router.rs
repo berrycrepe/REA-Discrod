@@ -24,6 +24,14 @@ use crate::Config;
 const REQUEST_ID: axum::http::HeaderName = axum::http::HeaderName::from_static("x-request-id");
 
 /// Builds the application router.
+/// Capability-semantics version, sent in `READY` when a client's cached copy is behind
+/// (RECON_SPEC.md §10.3 divergence 4).
+///
+/// Bump this whenever the *meaning* of a capability bit changes — not when a bit is added,
+/// since an unknown bit is simply unset for an older client, but when an existing bit starts
+/// gating something different. Getting that wrong leaves clients hiding controls that work.
+pub const CAPS_VERSION: u32 = 1;
+
 pub fn build(state: AppState, cfg: &Config, metrics: Option<PrometheusHandle>) -> Router {
     let ops = Router::new()
         .route("/healthz", get(crate::health::healthz))
@@ -40,10 +48,25 @@ pub fn build(state: AppState, cfg: &Config, metrics: Option<PrometheusHandle>) -
         None => Router::new(),
     };
 
+    // The gateway carries its own state type, so it is finished with `with_state` before
+    // being merged. Its session store is created once here and shared by every connection on
+    // this instance — that scope is exactly the limitation documented in
+    // `hearth_gate::session`: resume works within a process, not across them.
+    let gate = hearth_gate::routes().with_state(hearth_gate::GateState {
+        db: state.db.clone(),
+        bus: state.bus.clone(),
+        clock: state.clock.clone(),
+        store: hearth_gate::MemorySessionStore::shared(),
+        access: std::sync::Arc::new(crate::gate_access::GateAccess::new(state.clone())),
+        gate_url: cfg.gate_url.clone(),
+        caps_version: CAPS_VERSION,
+    });
+
     // Versioned surface.
     let v1 = Router::new()
         .merge(crate::auth::routes())
-        .merge(crate::spaces::routes());
+        .merge(crate::spaces::routes())
+        .merge(gate);
 
     Router::new()
         .merge(ops)
@@ -149,6 +172,7 @@ mod tests {
             jwt_private_key_pem: None,
             jwt_public_key_pem: None,
             vault_key_base64: None,
+            gate_url: None,
             insecure_fast_hashing: true,
         };
         build(state, &cfg, None)

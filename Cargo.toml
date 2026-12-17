@@ -36,7 +36,11 @@ redis = { version = "0.27.6", default-features = false, features = ["tokio-comp"
 # --- serialization / types ---
 serde = { version = "1.0.217", features = ["derive"] }
 serde_json = "1.0.138"
-uuid = { version = "1.12.1", features = ["v7", "serde"] }
+# v7 for identifiers (time-ordered, §8.2). v4 is declared for *tests*, which need ids with no
+# ordering relationship — slicing a v7 for uniqueness yields its millisecond timestamp, which
+# collides under parallelism. Declared here rather than relied on through a transitive
+# dependency that happens to enable it.
+uuid = { version = "1.12.1", features = ["v4", "v7", "serde"] }
 chrono = { version = "0.4.39", default-features = false, features = ["std", "clock", "serde"] }
 
 # --- crypto / auth ---
@@ -72,6 +76,7 @@ utoipa = { version = "5.3.1", features = ["axum_extras", "uuid", "chrono"] }
 hearth-domain = { path = "crates/hearth-domain" }
 hearth-proto = { path = "crates/hearth-proto" }
 hearth-store = { path = "crates/hearth-store" }
+hearth-gate = { path = "crates/hearth-gate" }
 hearth-bus = { path = "crates/hearth-bus" }
 hearth-testkit = { path = "crates/hearth-testkit" }
 
