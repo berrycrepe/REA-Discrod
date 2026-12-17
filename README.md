@@ -7,12 +7,13 @@ Design and recon notes: [RECON_SPEC.md](RECON_SPEC.md). Read §8 (data model), �
 structural — several decisions there are deliberate departures from the obvious choice, and
 each records why.
 
-> **Status: Phases 0–3 of 11 complete.** Accounts, spaces, rooms and messages work over
-> REST, and a WebSocket gateway delivers them live with resume-after-disconnect. Roles, DMs,
-> threads, reactions, search and invites are not implemented. Gateway sessions are held **in
-> process**, so resume works within one server and not across a restart or a second instance.
-> See [What each phase added](#what-each-phase-added) below, and §15 of the spec for the full
-> plan.
+> **Status: Phases 0–4 of 11 complete.** Accounts, spaces, rooms and messages work over
+> REST; a WebSocket gateway delivers them live with resume-after-disconnect; and roles,
+> ranks, per-channel and per-shelf grants, an audit log and an explainable permission
+> resolver are in place. DMs, threads, reactions, search and invites are not implemented.
+> Gateway sessions are held **in process**, so resume works within one server and not across
+> a restart or a second instance. See [What each phase added](#what-each-phase-added) below,
+> and §15 of the spec for the full plan.
 
 ## Requirements
 
@@ -91,22 +92,48 @@ Migrations run at startup unless `HEARTH_MIGRATE_ON_START=false`.
 | `POST /v1/channels/:id/posts` | Post. **`Idempotency-Key` header required.** |
 | `PATCH / DELETE /v1/posts/:id` | Edit your own; delete your own or, with the capability, anyone's. |
 | `GET /v1/gate?v=1&encoding=json` | WebSocket gateway. Live events, heartbeats carrying acknowledgements, resume-after-disconnect. |
+| `GET / POST /v1/spaces/:id/roles` | List and create roles. A new role is created at the **bottom** of the rank order. |
+| `PATCH / DELETE /v1/spaces/:id/roles/:rid` | Edit or delete a role. The base role cannot be deleted. |
+| `PUT /v1/spaces/:id/roles/order` | Reorder every non-base role, in one statement. Takes the whole order. |
+| `PUT /v1/spaces/:id/members/:aid/roles` | Set a member's whole role set; the difference is what gets checked. |
+| `GET / PUT /v1/channels/:cid/grants` | Read and write per-channel allow/deny rules. |
+| `GET / PUT /v1/shelves/:sid/grants` | The same, on a shelf; its rooms inherit them live. |
+| `GET /v1/channels/:cid/effective-caps` | The resolved capabilities **and the trace of how they were reached**. |
+| `GET /v1/spaces/:id/audit` | Administrative history. Entries about rooms you cannot see lose their target. |
 | anything else | 404 in the documented error envelope (spec §10.2). |
 
 ### Authorization
 
 Capabilities resolve through one pure function, `hearth_domain::authz::resolve`, which takes a
 context struct and performs no I/O. `hearth-api`'s `access` module is the only place that
-gathers its inputs. Channel grants (§12.3 step 3) are **not yet applied** — Phase 4 — so a
-space's base role and any assigned roles are the whole story for now.
+gathers its inputs. All six steps of §12.3 are live: hard gates, the space base and role
+union, owner and admin, shelf grants then channel grants, the mute clamp, and the implied
+denials.
 
-Two rules worth knowing before reading the code:
+Within one scope, grants resolve in the documented order — base-role grant, then the
+**union** of role denies and the union of role allows as a single step, then the grant naming
+the account. So an allow at the role tier beats a deny at the role tier, and the member tier
+beats every role. Earlier drafts of the spec inverted this (Divergence 2, rank-ordered); it
+was reverted once first-party documentation showed the problem it solved was narrow. The
+consequence is that resolution is order-independent, and a tier reduces to two masks.
+
+Four rules worth knowing before reading the code:
 
 - Not being able to see something returns `not_found`, never `cap_denied`. A denial would
   confirm the thing exists, which is the disclosure a private room prevents (§12.6). A ban is
   the single exception: the account already knows.
 - `SPACE_ADMIN` grants every capability but does **not** bypass channel grants; only the owner
-  does. That is a deliberate divergence from the documented precedent, argued in §12.3.
+  does. That is a deliberate divergence from the documented precedent, argued in §12.3. The
+  grant editor is the one route that resolves a channel *without* requiring `CH_VIEW`, so an
+  admin who locks themselves out of a room can still repair it — it demands `GRANT_MANAGE`
+  immediately, which is what stops the ungated lookup from disclosing anything.
+- A **shelf** carries grants its rooms inherit live. A room's own grant overrides its shelf's
+  for the bits it names and leaves the rest inherited. There is no synced/not-synced flag and
+  nothing to drift, which is a deliberate simplification of the precedent's model.
+- Nobody may grant a capability they do not themselves hold, whether by editing a role or
+  writing a grant. Without that rule `ROLE_MANAGE` and `GRANT_MANAGE` would each be
+  equivalent to every capability, since their holder could write one into a role and assign
+  it to themselves.
 
 ### Keys
 
@@ -213,10 +240,9 @@ Two structural pieces:
   Publishing to the bus happens after the commit and is allowed to fail, because the `event`
   table is the durable record and a client recovers by resuming from its last `seq`.
 
-Plus the **capability resolver**: one pure function, no I/O, built three phases earlier than
+Plus the **capability resolver**: one pure function, no I/O, built two phases earlier than
 the spec scheduled it because the alternative was a throwaway gate. Steps 0, 1, 2, 4 and 5 of
-§12.3 are live; **step 3 (channel grants) is not**, and `grants_are_not_yet_applied` fails the
-day a caller populates them, so Divergence 2 gets switched on deliberately.
+§12.3 went live here; step 3, the grants, arrived in Phase 4.
 
 Two rules that are easy to mistake for bugs:
 
@@ -266,21 +292,79 @@ resuming. That is visible and correct, but horizontal scaling needs the Redis st
 The `redis-bus` feature compiles and lints but is **unexercised** — there is no broker to
 point it at on the development machine.
 
+### Phase 4 — Roles and grants
+
+Permissions. Until now a space had exactly two kinds of account: the owner, who could do
+everything, and everyone else, who got the base role.
+
+| New function | What you can now do |
+|---|---|
+| `GET / POST /v1/spaces/:id/roles` | List and create roles, each with a colour, a rank and a capability set |
+| `PATCH / DELETE /v1/spaces/:id/roles/:rid` | Edit or delete one. Capabilities are named (`CH_POST`), never numbers |
+| `PUT /v1/spaces/:id/roles/order` | Reorder the whole hierarchy atomically |
+| `PUT /v1/spaces/:id/members/:aid/roles` | Give and take roles. Send the whole set; the server checks what actually changes |
+| `GET / PUT /v1/channels/:cid/grants` | Allow or deny capabilities in one room, per role or per account |
+| `GET / PUT /v1/shelves/:sid/grants` | The same on a shelf — configure once, every room on it inherits |
+| `GET /v1/channels/:cid/effective-caps` | Why someone can or cannot do something, step by step |
+| `GET /v1/spaces/:id/audit` | Who changed what |
+
+**The permission rule that surprises people.** Within a channel, role grants are *unioned*:
+all denies together, then all allows together, allows last. So if a member holds a `Muted`
+role denying `CH_POST` **and** another role that was explicitly allowed `CH_POST` in that
+room, they can post. Rank does not break the tie.
+
+This is the documented behaviour of the precedent, and earlier drafts of the spec deliberately
+inverted it so the highest-ranked role would win. That inversion was reverted: the *space*
+tier is allow-only, so a channel deny strips a capability granted there, which means the
+ordinary way of muting someone — base role grants `CH_POST`, `Muted` role denies it on the
+channel — works correctly. The surprise needs an operator to have granted a channel-level
+allow to another role, and the grant naming the account directly always wins regardless.
+Both behaviours are pinned by tests rather than left to be discovered.
+
+**Other decisions worth knowing:**
+
+- **A new role is created at the bottom of the hierarchy**, not the top. Creating at the top
+  means the creator does not outrank what they just made, which would make `ROLE_MANAGE`
+  useless to everyone except the owner.
+- **Nobody can grant a capability they do not hold**, by any route. Otherwise `ROLE_MANAGE`
+  alone would be equivalent to every capability.
+- **Equal rank is not authority.** Two moderators at the same rank cannot act on each other.
+- **A shelf's grants are inherited live, never copied.** A room overrides its shelf only for
+  the capabilities it names. There is no sync flag, so there is nothing to fall out of sync.
+- **`effective-caps` runs the same code path as the real check**, not a reimplementation. A
+  trace that could disagree with the decision would be worse than no trace at all, and a test
+  asserts the last step equals the answer.
+- **A capability name the server does not know is an error**, never a silently-dropped zero.
+
+**Three bugs this phase found in earlier phases**, all of them invisible until roles existed:
+
+- `channel_access` resolved capabilities but never checked `CH_VIEW`, so any route that
+  required no capability — reading a channel record, asking for effective capabilities —
+  answered `200` for a room the caller could not see. The gate is now central, with one
+  documented exception for the grant editor.
+- `GET /v1/spaces/:id/rooms` returned **every** room in the space regardless of visibility.
+  A hidden room leaked through a perfectly ordinary `200`, which is why those tests assert on
+  response bodies and not status codes.
+- Four room-management routes required `SPACE_EDIT` where the capability is `ROOM_MANAGE`, so
+  `ROOM_MANAGE` granted nothing at all and `SPACE_EDIT` granted control of rooms. Nothing
+  caught it in Phase 2 because only owners, who hold every capability, ever used those routes.
+
 ### Not implemented yet
 
 | Phase | What is missing |
 |---|---|
-| 4 | Roles, ranks, per-channel grants, the non-disclosure negative tests, the audit log |
 | 5 | Direct messages and threads |
-| 6 | Reactions, read cursors, notifications, search |
-| 7 | Invites, moderation tooling, rate limits |
-| 8–10 | Uploads, the web client, hardening |
+| 6 | Reactions, read cursors, notifications |
+| 7 | Search |
+| 8 | Invites, moderation tooling, rate limits |
+| 9–11 | Uploads, the web client, hardening |
 
 Also outstanding: the observation session of §7.6 — **128 observations still pending, none
 recorded**. Four were settled from first-party documentation on 2026-12-17 (§0.6 S6–S10)
 rather than by observation, and are tagged `[DOC]` accordingly. Phases 0–3 never needed any of
-them; Phase 4's dependency is now **four** items in §5.2, and Phase 9 still needs §6.2 whole.
-Pass 3, the one that unblocks Phase 4, is written up as an executable runbook in
+them, and Phase 4 shipped without them — the one question that mattered, whether to keep
+Divergence 2, was settled from documentation instead (see below). Phase 9 still needs §6.2
+whole. Pass 3 is written up as an executable runbook in
 [OBSERVATION_RUNBOOK.md](OBSERVATION_RUNBOOK.md) with results recorded in
 [OBSERVATION_LOG.md](OBSERVATION_LOG.md). Re-derive the count rather than trusting this
 sentence:

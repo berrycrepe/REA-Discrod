@@ -392,7 +392,7 @@ pub async fn create_shelf(
 ) -> ApiResult<(StatusCode, Json<ShelfResponse>)> {
     let id = SpaceId::from_uuid(id);
     let (caps, _) = access::space_caps(&state, id, caller.account_id).await?;
-    access::require(caps, Caps::SPACE_EDIT)?;
+    access::require(caps, Caps::ROOM_MANAGE)?;
     let name = validate::channel_name(&body.name)?;
 
     let shelf_id = ShelfId::new();
@@ -452,7 +452,7 @@ pub async fn create_room(
 ) -> ApiResult<(StatusCode, Json<ChannelResponse>)> {
     let id = SpaceId::from_uuid(id);
     let (caps, _) = access::space_caps(&state, id, caller.account_id).await?;
-    access::require(caps, Caps::SPACE_EDIT)?;
+    access::require(caps, Caps::ROOM_MANAGE)?;
 
     let name = validate::channel_name(&body.name)?;
     let topic = body.topic.as_deref().map(validate::topic).transpose()?;
@@ -506,7 +506,8 @@ pub async fn list_rooms(
     let id = SpaceId::from_uuid(id);
     access::space_caps(&state, id, caller.account_id).await?;
     let rooms = hearth_store::channel::list_rooms(&state.db, id).await?;
-    Ok(Json(rooms.into_iter().map(channel_response).collect()))
+    let visible = access::filter_visible(&state, id, caller.account_id, rooms).await?;
+    Ok(Json(visible.into_iter().map(channel_response).collect()))
 }
 
 /// `GET /v1/channels/{id}`
@@ -530,7 +531,7 @@ pub async fn patch_channel(
 ) -> ApiResult<Json<ChannelResponse>> {
     let channel_id = ChannelId::from_uuid(id);
     let access = access::channel_access(&state, channel_id, caller.account_id).await?;
-    access::require(access.caps, Caps::SPACE_EDIT)?;
+    access::require(access.caps, Caps::ROOM_MANAGE)?;
 
     let name = body
         .name
@@ -588,7 +589,7 @@ pub async fn delete_channel(
 ) -> ApiResult<StatusCode> {
     let channel_id = ChannelId::from_uuid(id);
     let access = access::channel_access(&state, channel_id, caller.account_id).await?;
-    access::require(access.caps, Caps::SPACE_EDIT)?;
+    access::require(access.caps, Caps::ROOM_MANAGE)?;
 
     let now = state.clock.now();
     let mut tx = state

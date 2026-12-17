@@ -18,6 +18,7 @@ pub mod caps;
 pub mod clock;
 pub mod error;
 pub mod ids;
+pub mod rank;
 pub mod validate;
 
 pub use caps::{Caps, CapsError};

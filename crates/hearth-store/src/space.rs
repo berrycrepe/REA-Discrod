@@ -378,6 +378,28 @@ where
 ///
 /// Both: a ban that leaves the membership behind would pass §12.3's membership check while
 /// failing its ban check, and the order of those two checks would start to matter.
+/// The space a shelf belongs to, or `None` if there is no such shelf.
+///
+/// Needed by the shelf-grant endpoints (§16 Q9), which have to establish the space before
+/// they can resolve the caller's capabilities in it.
+pub async fn shelf_space<'e, E>(
+    executor: E,
+    shelf_id: ShelfId,
+) -> Result<Option<SpaceId>, StoreError>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    use sqlx::Row;
+    let row = sqlx::query("SELECT space_id FROM shelf WHERE id = $1")
+        .bind(shelf_id.as_uuid())
+        .fetch_optional(executor)
+        .await?;
+    Ok(match row {
+        Some(r) => Some(SpaceId::from_uuid(r.try_get("space_id")?)),
+        None => None,
+    })
+}
+
 pub async fn ban_account(
     tx: &mut sqlx::PgTransaction<'_>,
     space_id: SpaceId,

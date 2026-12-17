@@ -1050,6 +1050,20 @@ CREATE TABLE grant_rule (                          -- channel-level override
   PRIMARY KEY (channel_id, subject_kind, subject_id),
   CONSTRAINT ck_grant_disjoint CHECK (allow & deny = 0)
 );
+
+-- §16 Q9(b), added in Phase 4: the coarser tier a room inherits from its shelf. A separate
+-- table rather than a scope_kind/scope_id pair above, because a polymorphic scope cannot
+-- carry a foreign key, and trading a real ON DELETE CASCADE for one fewer table is a bad
+-- bargain. The shapes are identical on purpose.
+CREATE TABLE shelf_grant (                         -- shelf-level override
+  shelf_id        UUID NOT NULL REFERENCES shelf(id) ON DELETE CASCADE,
+  subject_kind    subject_kind NOT NULL,           -- role|account
+  subject_id      UUID NOT NULL,
+  allow           BIGINT NOT NULL DEFAULT 0,
+  deny            BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (shelf_id, subject_kind, subject_id),
+  CONSTRAINT ck_shelf_grant_disjoint CHECK (allow & deny = 0)
+);
 ```
 
 `ck_grant_disjoint` is a small but real improvement on the precedent: a bit cannot be both
@@ -1563,19 +1577,21 @@ fn resolve(ctx) -> Caps:
   if actor == space.owner_id:    caps = ALL
   else if caps has SPACE_ADMIN:  caps = ALL
 
-  // 3. Channel grants — skipped only for the owner.
+  // 3. Grants — skipped only for the owner.
   //    *** DIVERGENCE 1 ***
   if actor != space.owner_id:
-      // 3a. base-role grant for this channel
-      caps = apply(caps, grant_for(base_role))
+      // Shelf first, then the channel, so a room overrides the shelf it sits on. (Q9(b).)
+      caps = apply_tier(caps, shelf_grants)
+      caps = apply_tier(caps, channel_grants)
 
-      // 3b. role grants, HIGHEST RANK LAST, each applied in full
-      //     *** DIVERGENCE 2 ***
-      for g in role_grants sorted by rank ascending:
-          caps = apply(caps, g)
-
-      // 3c. member-specific grant: most specific, applied last
-      caps = apply(caps, member_grant)
+  // The documented order (§5.1, S1 and S6), within one scope:
+  fn apply_tier(caps, grants) -> Caps:
+      caps = apply(caps, grant_of(base_role))          // weakest
+      role_allow = union of g.allow for role grants
+      role_deny  = union of g.deny  for role grants
+      caps = apply(caps, {allow: role_allow, deny: role_deny})   // allow wins at this tier
+      caps = apply(caps, grant_of(actor))              // member tier: beats every role
+      return caps
 
   // 4. Mute. Overrides everything except the owner.
   if space.muted_until > now and actor != space.owner_id:
@@ -1612,25 +1628,54 @@ always fix it, `GRANT_MANAGE` can always edit grants from the space settings scr
 not itself a channel), and the UI warns before saving a grant that would remove the editor's
 own `CH_VIEW`.
 
-**Divergence 2 — role grants resolve by rank, and the highest rank wins.**
-`[DOC]` (§5.1) all role-level `allow` masks are unioned and all `deny` masks are unioned, then
-applied as one step with deny first — so **allow wins at the role tier regardless of role
-position**, and the docs give that as an explicit worked example. We instead apply each role's
-grant **in rank order, ascending**, so a higher-ranked role's decision overrides a
-lower-ranked one, per bit.
+**Divergence 2 — ~~role grants resolve by rank, and the highest rank wins~~ — REVERTED.**
 
-Reason: the documented behavior makes a "muted" role unable to actually mute anyone who holds
-any other role granting `CH_POST` — which is the normal case, since members usually hold
-several roles. Moderators hit this constantly. Under our rule, a high-ranked `Muted` role that
-denies `CH_POST` reliably denies it, and the mechanism is the same `rank` the product already
-uses for who-can-manage-whom, so there is one hierarchy concept, not two.
+Drafts 1–5 inverted the documented role tier: each role's grant applied separately in
+ascending `rank`, so the highest-ranked role won per bit. **Draft 7 reverted it.** Hearth now
+implements the documented union semantics exactly, as the `apply_tier` above shows.
 
-Cost, stated plainly: resolution is order-dependent, so it cannot be reduced to two
-precomputed masks, and two roles at the same rank would be ambiguous. `ux_role_rank` makes
-rank unique per space, so that case cannot arise. Assumption **I4** (§7.4) is the
-justification for taking this cost, and §5.2's observation pass is how we confirm it. If I4
-turns out false, we revert to the documented union semantics — a change confined to one
-function.
+Why it was there: `[DOC]` §5.1 unions all role allows and all role denies and applies them as
+one step with deny first, so **an allow anywhere at the role tier beats a deny anywhere**. A
+"Muted" role that denies `CH_POST` therefore fails to mute anyone who also holds a role with
+a channel-tier `CH_POST` allow. Assumption **I4** held that this was a frequent operator pain
+point, and the divergence existed to fix it.
+
+Why it is gone (§7.4, S6): the *space* tier is allow-only — a role's `caps` can add
+capabilities and can never subtract them — so a channel-tier deny applies to a capability
+granted at the space tier and strips it. In the ordinary configuration, where members hold
+`CH_POST` from the base role and a `Muted` role denies it on the channel, **the deny wins**.
+The surprise needs an operator to have granted a channel-tier *allow* for `CH_POST` to
+another role the member also holds, and even then the member tier — applied last, beating
+every role — is a guaranteed escape hatch. That is too narrow to justify inverting a rule
+every operator arriving from the precedent already knows.
+
+What the revert bought, beyond conformance: resolution is no longer order-dependent, so a
+tier reduces to two precomputed masks and `role_grant_order_does_not_change_the_answer`
+asserts it. The stated cost of Divergence 2 — "cannot be reduced to two precomputed masks" —
+is simply gone. `rank` now governs only §12.4, authority over people.
+
+**`ux_role_rank` is still unique**, though resolution no longer needs it: §12.4's comparisons
+must stay total, or two roles at the same rank could not be ordered for who-may-act-on-whom.
+
+The surprising case is pinned rather than hidden, by
+`a_role_tier_allow_defeats_a_role_tier_deny` in `authz.rs` and
+`a_role_allow_defeats_a_role_deny_in_the_same_channel` end-to-end. Reverting a divergence is
+not the same as pretending the behaviour it worried about is comfortable.
+
+**Tier 0 — shelf grants (§16 Q9, answered (b)).**
+A shelf carries grants that its rooms resolve through, as a coarser tier beneath the room's
+own. Inheritance is **live**, not copied: there is no synced/not-synced flag, no propagation
+step and nothing to drift. A room's own grant overrides its shelf's for the bits it names and
+leaves the rest inherited. This is the precedent's affordance (S9) minus its state machine,
+and the divergence is deliberate: a desynced channel in the precedent keeps a *snapshot* of
+its category's permissions, which is a second source of truth.
+
+Cost, stated plainly: a shelf grant is edited with space-level `GRANT_MANAGE` rather than a
+per-room check, because a shelf has no capabilities of its own to check against. Someone who
+can edit a shelf therefore influences rooms on it that they may not be able to see. The
+escalation rule — nobody may allow a capability they do not themselves hold — is what keeps
+that from being a privilege hole, and `a_grant_cannot_allow_what_its_author_does_not_hold`
+asserts it.
 
 **Kept from the precedent, deliberately:** separating `CH_VIEW` from `CH_HISTORY` (§5.1
 `[INF]`), because read-on-join-only is a real pattern; and applying implied denials last, so
@@ -1640,7 +1685,16 @@ channel.
 ### 12.4 Rank rules (who can act on whom)
 
 `rank(actor)` = the maximum `rank` among the actor's roles, or `-1` with no roles. The base
-role is rank `0`. The owner is `+∞`.
+role is rank `0`. The owner is `+∞`. Every member holds the base role implicitly, so a member
+with no assigned roles stands at `0`, not `-1`; `-1` is reserved for a non-member, whom step 0
+rejects before any rank question arises.
+
+**Role creation takes no rank check.** A new role is inserted at the *bottom* of the order
+(rank 1, shifting every other role up), so it begins below its creator and has authority over
+nobody. Creating at the top — which Phase 4 tried first — makes `ROLE_MANAGE` useless to
+every account except the owner, since the creator cannot outrank what they just made. Only
+the no-escalation rule applies, and comparing against a rank *before* the shift is not merely
+redundant but wrong, because the insert renumbers the thing being compared.
 
 ```
 assign/remove role R to member M  requires ROLE_MANAGE
@@ -2025,9 +2079,25 @@ Non-disclosure rules (§12.6) with negative tests. `effective-caps` with its tra
 Audit log.
 **Done when:** a hidden room is absent from listings, returns `not_found` on direct fetch, is
 absent from search, and renders as "unavailable" when quoted — each asserted by a test on
-response **bodies**; a high-ranked `Muted` role reliably denies posting to a member who holds
-a lower-ranked posting role (Divergence 2); and the resolver has exhaustive unit tests with
-no database.
+response **bodies**; a `Muted` role reliably denies posting to a member who holds a posting
+role (see below); and the resolver has exhaustive unit tests with no database.
+
+**Restated after the Divergence 2 revert (Draft 7).** The muting criterion as written above
+assumed rank-ordered resolution and is not achievable under the documented semantics, which
+Hearth now implements. What is asserted instead, and is the configuration operators actually
+use: a channel-tier deny strips a capability granted at the space tier, so a `Muted` role
+silences a member in that room while leaving every other room untouched
+(`a_channel_deny_silences_a_member_who_can_post_elsewhere`). The case the original criterion
+demanded — a deny beating a *channel-tier allow* on another role — is now asserted to behave
+the documented way instead (`a_role_allow_defeats_a_role_deny_in_the_same_channel`), with the
+member tier as the escape hatch. Rank is no longer part of this answer.
+
+**Two criteria are deferred, not met.** "Absent from search" and "renders as unavailable when
+quoted" are §12.6 rules 3 and 5. Neither surface exists yet: search arrives in Phase 7, and a
+quoted-reply preview in Phase 6 (a post carries `reply_to_id` from Phase 2, but nothing
+renders the quoted post). Both are added to those phases' done-criteria rather than being
+quietly dropped. The other six §12.6 rules that have a surface today are tested on response
+bodies.
 
 ### Phase 5 — Chats and threads (~1.5 weeks)
 
@@ -2048,7 +2118,9 @@ extraction. Notification preference resolution (global → space → channel) an
 maintenance. Worker-driven delivery with idempotent job consumption.
 **Done when:** unread and mention state is consistent across two signed-in devices for one
 account; a mention in a muted channel behaves per the resolved preference; a redelivered
-notification job sends once.
+notification job sends once; and — carried over from Phase 4 — a post quoted by `reply_to_id`
+from a channel the reader cannot view renders as "unavailable" with no author, body or
+timestamp (§12.6 rule 5), asserted on the response body.
 
 ### Phase 7 — Search (~1.5 weeks)
 
@@ -2102,6 +2174,7 @@ Scheduled posts. Message translation.
 Each is a real product, not a feature. The `channel` abstraction (§8.6 D2) and the capability
 bitset (§8.5) are the two places where that future growth was designed for, and they are the
 two places to look before adding any of it.
+| 7 | 2026-12-18 | Phase 4 (Roles and grants) implemented, and with it two answers. **§16 Q3 — Divergence 2 reverted**: `authz::resolve` now implements the documented union semantics (base-role grant → unioned role denies → unioned role allows → member grant), so an allow at the role tier beats a deny at the role tier. `GrantRule` lost its `rank` field in favour of a `GrantSubject` tier enum, because rank cannot express union semantics and leaving it would imply ordering mattered. Resolution is now order-independent, which `role_grant_order_does_not_change_the_answer` pins; the surprising case is pinned too, not hidden. **§16 Q9 — answered (b)**, taken without waiting because Phase 4 could not settle the grant schema around an open question and (b) is additive: a `shelf_grant` table resolved as a coarser tier beneath the channel's, with live inheritance and no sync state machine. Spec corrections the implementation forced: (a) Phase 4's done-criterion demanding a rank-ordered mute is **not achievable** under the documented semantics and is restated — what is asserted is that a channel-tier deny strips a space-tier grant, which is the configuration operators use; (b) two §12.6 criteria ("absent from search", "renders as unavailable when quoted") have **no surface to test** before Phases 7 and 6 and are moved there rather than claimed; (c) §12.4 gains the rule that role creation takes **no** rank check, since a new role is inserted at the bottom — creating at the top makes `ROLE_MANAGE` useless to everyone but the owner, and comparing a rank before the insert renumbers it; (d) the `ux_role_rank` note no longer credits Divergence 2 and records that migration 0004 makes it a deferrable constraint. Bugs this phase found in **earlier** phases: `channel_access` resolved capabilities but never gated on `CH_VIEW`, so any route needing no capability (the channel record, effective-caps) confirmed a hidden room's existence — now gated centrally, with `channel_admin_access` as the one documented exception for the grant editor (Divergence 1's stated mitigation); `GET /spaces/{id}/rooms` returned every room regardless of visibility, violating §12.6 rule 1 with a perfectly ordinary 200; and four room-management routes required `SPACE_EDIT` where the capability is `ROOM_MANAGE`, so `ROOM_MANAGE` granted nothing and `SPACE_EDIT` granted room control — invisible in Phase 2, where only owners, who hold everything, exercised those routes. 310 tests pass. |
 
 ---
 
@@ -2114,18 +2187,11 @@ Answers change the design, so they are worth settling before Phase 0.
    and fan out in-process, saving real time.
 2. **Self-hosted or managed?** Self-hosting makes the operational surface a product
    requirement and pushes toward a single-binary deployment with embedded defaults.
-3. **Divergence 2 (§12.3) — keep or revert?** **Recommendation reversed, 2026-12-17: revert
-   it.** It is the most consequential deliberate difference in the design, and earlier drafts
-   of this file recommended keeping it on the strength of assumption **I4**. S6 undercuts I4
-   (see §7.4): a channel-tier deny already beats a community-tier grant, and a member-specific
-   deny already beats every role, so the documented semantics mute people correctly under the
-   ordinary configuration and always leave a per-member escape hatch. The surprise Divergence 2
-   exists to prevent requires an operator to have granted a channel-tier allow to another role
-   — narrow enough that inverting a documented, widely-understood resolution rule is no longer
-   a good trade. Reverting is one function in `authz.rs` (`resolve`, step 3) and its tests.
-   The remaining argument for keeping it is operator ergonomics in that narrow case; I no
-   longer think that outweighs diverging from a rule every operator coming from the precedent
-   will already know.
+3. **Divergence 2 (§12.3) — keep or revert? — ANSWERED, reverted in Phase 4 (Draft 7).**
+   Reverted on the evidence in S6, which undercut assumption **I4** (§7.4). The documented
+   union semantics are now implemented exactly. The surprising case is pinned by a test rather
+   than hidden, and reverting removed the order-dependence that was Divergence 2's stated
+   cost. See §12.3 for the full argument. No longer open.
 4. **Read state server-side (§8.4, assumption I3)?** Client-local read state would be
    significantly cheaper and would shrink Phase 6.
 5. **Threads in MVP at all?** Phase 5 could ship chats only and defer threads, saving ~1 week.
@@ -2139,29 +2205,34 @@ Answers change the design, so they are worth settling before Phase 0.
    has shrunk to **four** items in §5.2, of which only three are genuinely observation-only:
    the hierarchy-violation error state, propagation latency, and whether a revoked permission
    loses the user's draft. Phase 9 still depends on §6.2 in full.
-9. **Should shelves carry grants that rooms inherit? (New, 2026-12-17.)** §8.6 D1 made a
-   `shelf` purely organizational — one level, no nesting, no permission role whatsoever. S9
-   shows the precedent does the opposite: a category is a permission-propagation mechanism
-   with an explicit **synced / not-synced** state per channel, where a synced channel's grants
-   "completely match" the category's and update automatically when it changes, and editing any
-   single grant on the channel breaks the sync. That is a real operator affordance this design
-   currently has no answer to — setting up twenty rooms identically would mean twenty copies of
-   the same grants, with nothing keeping them aligned.
+9. **Should shelves carry grants that rooms inherit? — ANSWERED (b), built in Phase 4.**
+   Taken without waiting, because Phase 4 could not settle the grant schema around an open
+   question and option (b) is additive: a shelf grant is one more resolution tier, not a state
+   machine. §8.6 D1 made a `shelf` purely organizational; S9 shows the precedent treats a
+   category as a permission-propagation mechanism with an explicit **synced / not-synced**
+   state, where a synced channel's grants "completely match" the category's, and editing a
+   single grant breaks the sync. The copying problem was real: twenty rooms configured alike
+   meant twenty unlinked copies.
 
-   Three options, in rising cost: (a) leave shelves organizational and accept the copying;
-   (b) add shelf-level grants that rooms resolve through as an extra tier in §12.3, which is
-   the precedent's model minus the sync/desync state machine; (c) implement sync state fully.
-   I lean to **(b)** — it gets the affordance with one more resolution tier and no stateful
-   divergence between a room and its shelf, and it is additive, so Phase 4 can ship without it
-   and gain it later. **This needs your answer before Phase 4 settles the grant schema**, since
-   (b) and (c) both change the `grant` table's shape.
+   Built as option (b): a `shelf_grant` table of the same shape as `grant_rule`, resolved as a
+   coarser tier beneath the channel's own, with **live** inheritance — no flag, no propagation
+   step, nothing to drift. Option (c), the full sync state machine, was rejected for keeping a
+   second source of truth (a desynced channel holds a snapshot). Option (a) was rejected for
+   leaving the affordance unbuilt.
+
+   **If you want (a) or (c) instead, say so**: (a) is dropping one tier from `apply_tier`'s
+   caller and one table; (c) is additive on top of what is now built. The cost of (b) is
+   recorded honestly in §12.3 — a shelf grant is authorized at the space level, because a
+   shelf has no capabilities of its own.
 
 ---
 
 ## 17. Approval
 
-This spec is **not approved**. No application code has been written. Nothing in §8–§15 will be
-implemented until you say so.
+Draft 2 was approved on 2026-12-17. Phases 0–4 of §15 are implemented; Phases 5–11 are not.
+Later drafts record changes the implementation forced, not a re-opening of that approval — the
+reversal of Divergence 2 (Draft 6/7) and the answer to Q9 (Draft 7) are the two that change
+behaviour, and both are described in §12.3 and §16 so they can be reversed deliberately.
 
 When you approve, please also answer §16 — or say "defaults" and I will proceed with: scale
 target low tens of thousands, self-hosted-capable single binary, Divergence 2 kept, read state

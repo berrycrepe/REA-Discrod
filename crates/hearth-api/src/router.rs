@@ -66,6 +66,7 @@ pub fn build(state: AppState, cfg: &Config, metrics: Option<PrometheusHandle>) -
     let v1 = Router::new()
         .merge(crate::auth::routes())
         .merge(crate::spaces::routes())
+        .merge(crate::roles::routes())
         .merge(gate);
 
     Router::new()
