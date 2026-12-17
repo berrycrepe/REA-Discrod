@@ -83,16 +83,35 @@ Per your instruction, and reaffirmed as a standing constraint on this project:
 | S3 | `https://docs.discord.com/developers/events/gateway-events` | 2026-12-06 | §13 resume/replay `[DOC]` |
 | S4 | `https://docs.discord.com/developers/topics/opcodes-and-status-codes` | 2026-12-06 | §13 close-code taxonomy `[DOC]` |
 | S5 | `https://docs.discord.com/developers/reference` | 2026-12-06 | §8.2 ID design `[DOC]` |
+| S6 | `https://support.discord.com/hc/en-us/articles/206141927` | 2026-12-17 | §5.1 resolution order, **first-party** `[DOC]` |
+| S7 | `https://support.discord.com/hc/en-us/articles/10543994968087` | 2026-12-17 | §5.2 three-state control, capability wording `[DOC]` |
+| S8 | `https://support.discord.com/hc/en-us/articles/206143877` | 2026-12-17 | §5.2 hidden-channel presentation `[DOC]` |
+| S9 | `https://support.discord.com/hc/en-us/articles/206029707` | 2026-12-17 | §5.2 editor structure, category syncing `[DOC]` |
+| S10 | `https://support.discord.com/hc/en-us/articles/360055709773` | 2026-12-17 | §5.2 role-preview feature `[DOC]` |
 
 `https://discord.com/developers/docs/...` URLs 301-redirect to `docs.discord.com/developers/...`.
 
-**Scope caveat, important.** S1–S5 are the **developer documentation for third-party apps and
-bots** — they specify the public API and the app-facing gateway. They do **not** describe how
-Discord's own first-party client works, what protocol it speaks, or what guarantees it relies
-on. A statement tagged `[DOC]` in this file is therefore a fact about *the documented app
-platform*, not about the product's internals or its client behavior. Anywhere this file reasons
-from a `[DOC]` fact to a product design choice, that step is an `[INF]`, and the first-party
-client's actual behavior remains `[UNK]`.
+**Scope caveat, important — and narrowed on 2026-12-17.** S1–S5 are the **developer
+documentation for third-party apps and bots** — they specify the public API and the app-facing
+gateway. They do **not** describe how Discord's own first-party client works. A statement
+tagged `[DOC]` from S1–S5 is therefore a fact about *the documented app platform*, not about
+the product's internals or its client behavior; anywhere this file reasons from one to a
+product design choice, that step is an `[INF]`.
+
+**S6–S10 are different in kind.** They are the public help centre: **first-party documentation
+of the first-party client**, written for the people who operate communities. Where S6–S10
+describe client behavior, the caveat above does not apply — that is the client being described
+by its own vendor. S6 is especially load-bearing: it states the channel-permission resolution
+order *independently of S1*, in end-user terms, and the two agree. The permission model is
+therefore no longer an app-platform fact that we are extrapolating from; it is documented
+client behavior.
+
+**Counter-caveat on S6–S10: age.** The help centre stamps each article with an update date.
+S6 and S7 are stamped ~4 years old, S8 ~6 years, S10 ~1 year. They describe *intended*
+behavior at the time of writing. A help article is evidence of what the vendor says the
+product does, which is weaker than watching it do so — so anywhere one of these is the sole
+basis for a design decision, the observation that would confirm it is still worth running, and
+is still listed as such.
 
 Caveat on S1–S3: those fetches returned partially model-extracted text rather than fully
 verbatim pages. Flag names, numeric values, and the evaluation order quoted below should be
@@ -417,6 +436,29 @@ and applied *after* the unioned `deny` masks, **allow wins at the role tier**. I
 source of operator surprise — a "muted" role cannot reliably mute someone who also holds any
 role that allows sending. We deliberately invert this (§12.3) and document the inversion.
 
+`[DOC]` **(S6, first-party, independent of S1.)** The help centre states the same resolution
+order in end-user terms, and the two sources agree. Verbatim, server-wide permissions are
+"determined by adding up all the allows for roles assigned to that individual along with the
+allows for @everyone" — i.e. the community tier is **allow-only**, with no deny at all. Then
+"channel permissions start with server permissions as a base", followed by, in order: denies
+of `@everyone` on the channel; allows of `@everyone` on the channel; the summed denies of a
+member's roles applied at once; the summed allows of a member's roles applied at once; denies
+for a specific member; allows for a specific member.
+
+`[INF]` **Three consequences that matter more than the allow-wins headline**, all mechanical
+from the order above:
+
+1. A channel-tier **deny beats a community-tier grant** — the community tier is only the base,
+   and step 3 strips from it. So a "muted" role whose deny sits at the channel tier *does*
+   reliably mute a member whose posting rights come from community-level roles, which is the
+   ordinary configuration. The documented semantics misfire only when some other role carries
+   an **explicit channel-tier allow**.
+2. A **member-specific deny beats every role**, because it is applied at step 5, after all
+   role allows. An operator who needs to silence one person can therefore always do so,
+   whatever roles that person holds.
+3. Together these make the allow-wins surprise much narrower than §7.4's I4 assumed. See the
+   revised I4.
+
 `[DOC]` Role hierarchy *does* govern management. Each role has a `position`; the default
 role starts at 0; ties break by ID. The documented rules — written in terms of bot accounts —
 are that an actor may grant roles below its own highest role, may edit roles below its own
@@ -463,18 +505,23 @@ distinction (§12.3).
 
 ### 5.2 Visible behavior to confirm
 
+Five of these were settled from first-party documentation on 2026-12-17 (S7–S10) without an
+observation session. They are tagged `[DOC]`, **not** `[OBS]`: a vendor describing its own
+product is not the same as watching the product, and the age caveat in §0.6 applies.
+
 | Item | Evidence |
 |---|---|
-| Role editor layout: capability list, grouping, and per-capability wording | `[OBS] PENDING` |
-| Whether a role's capabilities render as on/off or tri-state in the role editor | `[OBS] PENDING` |
-| Channel overwrite editor: confirm the three-state control (allow / neutral / deny) | `[OBS] PENDING` |
-| Whether the UI warns when a role grant has no effect because of hierarchy | `[OBS] PENDING` |
-| Whether the client shows a computed "effective permissions" view for a member | `[OBS] PENDING` |
-| The worked allow-wins example from S1, reproduced with two test roles | `[OBS] PENDING` — this is the single most valuable observation in this section. |
-| Whether a hidden channel is absent from the sidebar or shown locked | `[OBS] PENDING` |
-| Error state when attempting an action above your hierarchy position | `[OBS] PENDING` |
-| Latency between a role change and the second test account seeing its effect | `[OBS] PENDING` |
-| Whether an in-flight send is rejected if permission is revoked mid-compose | `[OBS] PENDING` |
+| Channel overwrite editor: the three-state control | `[DOC]` (S7) Three states, verbatim: "X - the x means the option or setting is disabled", "/ - the slash means the option or setting will go by default settings", "Check - the checkmark means the option or setting is enabled". Neutral therefore *defers*, it does not grant. |
+| Capability grouping and per-capability wording, channel tier | `[DOC]` (S7) Four groups: General Channel Permissions, Membership Permissions, Text Channel Permissions, Permissions Overview. Fifteen capabilities in the text group. |
+| Whether a hidden channel is absent or shown locked | `[DOC]` (S8) **Absent** for text: "Users who do not have the ability to access this channel will not see it on their channel list." Voice differs — "people who can't access a voice channel will still be able to see the channel in their list" — which does not apply to us, as Hearth has no voice rooms. Confirms **I5**. |
+| Whether the client shows a computed "effective permissions" view | `[DOC]` (S10) A **preview**, not a readout: "View Server As Role" renders the community as a holder of selected role(s) would see it, supports combining several roles, and is limited to the owner and `ADMINISTRATOR` holders. It shows *outcomes* (which channels appear), never *which grant decided them*, and being role-based it **cannot reflect member-specific overwrites** — the tier that S6 applies last and that therefore decides the hardest cases. |
+| Category permission inheritance | `[DOC]` (S9) Channels are *synced* or *not-synced* with their category; a synced channel's permissions "completely match that of the category" and update automatically when the category changes; editing any single permission on a channel breaks the sync. Also verbatim: "Channel permissions will override server permissions." **Not previously modelled in this spec — see §16 Q9.** |
+| Role editor's own control shape at the **community** tier | `[OBS] PENDING` — S6 says the community tier sums *allows* only, which implies a binary control there rather than three-state, but no source states the control's shape. `[INF]`, worth one glance. |
+| Whether the UI warns that a grant has no effect because another role allows it | `[OBS] PENDING` — not addressed by S6–S10. Bears on how badly the allow-wins surprise actually bites in practice. |
+| The documented allow-wins example, reproduced live | `[OBS] PENDING` — now **lower value than this spec previously claimed**: S1 and S6 agree on the order, from two independent first-party sources, so reproducing it confirms the product matches its own documentation rather than discovering anything. Still worth one run; no longer "the single most valuable observation in this section". |
+| Error state when attempting an action above your hierarchy position | `[OBS] PENDING` — not addressed by any source. Genuinely observation-only, and decides whether our API answers with a capability error or `not_found`. |
+| Latency between a role change and a second account seeing it | `[OBS] PENDING` — not addressed. Decides what `caps_version` (§10.3) has to do. |
+| Whether an in-flight send is rejected when permission is revoked mid-compose, and whether the draft survives | `[OBS] PENDING` — not addressed. §13.3 must classify that failure as retryable (keep the draft) or terminal (drop it); losing a user's typed text is a visible defect either way. |
 
 `[UNK]` Server-side permission caching, invalidation strategy, and whether permission checks
 are re-evaluated per request or per session. Not observable without traffic inspection.
@@ -654,8 +701,8 @@ Flagged because if any is wrong, a design decision changes:
 | I1 | Clients echo sends optimistically before acknowledgement | §4.1 obs | §13.3 outbox UX simplifies to send-on-ack |
 | I2 | No read receipts in this product class | §3 obs | §8.4 read-state model gains a per-message dimension |
 | I3 | Unread state is server-side and synced across devices | §6.1 obs | §8.4 could be client-local, much cheaper |
-| I4 | Allow-wins at the role tier is a real operator pain point | §5.2 obs | §12.3's inversion loses its justification |
-| I5 | Hidden channels are absent rather than locked in the sidebar | §2.2 obs | §12.6 leak surface changes materially |
+| I4 | ~~Allow-wins at the role tier is a real operator pain point~~ **Revised 2026-12-17, and largely withdrawn.** S6 makes the surprise narrow: a channel-tier deny beats a community-tier grant, and a member-specific deny beats every role. Muting works under the ordinary configuration and has a guaranteed per-member escape hatch. The surprise needs an operator to have granted a channel-tier allow to some other role. | S6 `[DOC]`; what remains is whether the UI warns (§5.2) | **§12.3's Divergence 2 has largely lost its justification. See §16 Q3.** |
+| I5 | ~~Hidden channels are absent rather than locked in the sidebar~~ **Confirmed 2026-12-17** by S8, verbatim, for text channels. No longer an inference. | S8 `[DOC]` | — resolved; §12.6 stands |
 
 ### 7.5 Original-work boundary
 
@@ -2067,9 +2114,18 @@ Answers change the design, so they are worth settling before Phase 0.
    and fan out in-process, saving real time.
 2. **Self-hosted or managed?** Self-hosting makes the operational surface a product
    requirement and pushes toward a single-binary deployment with embedded defaults.
-3. **Divergence 2 (§12.3) — keep or revert?** It is the most consequential deliberate
-   difference in the design. I recommend keeping it, but it rests on assumption **I4**, which
-   §5.2's observation pass is designed to test.
+3. **Divergence 2 (§12.3) — keep or revert?** **Recommendation reversed, 2026-12-17: revert
+   it.** It is the most consequential deliberate difference in the design, and earlier drafts
+   of this file recommended keeping it on the strength of assumption **I4**. S6 undercuts I4
+   (see §7.4): a channel-tier deny already beats a community-tier grant, and a member-specific
+   deny already beats every role, so the documented semantics mute people correctly under the
+   ordinary configuration and always leave a per-member escape hatch. The surprise Divergence 2
+   exists to prevent requires an operator to have granted a channel-tier allow to another role
+   — narrow enough that inverting a documented, widely-understood resolution rule is no longer
+   a good trade. Reverting is one function in `authz.rs` (`resolve`, step 3) and its tests.
+   The remaining argument for keeping it is operator ergonomics in that narrow case; I no
+   longer think that outweighs diverging from a rule every operator coming from the precedent
+   will already know.
 4. **Read state server-side (§8.4, assumption I3)?** Client-local read state would be
    significantly cheaper and would shrink Phase 6.
 5. **Threads in MVP at all?** Phase 5 could ship chats only and defer threads, saving ~1 week.
@@ -2077,9 +2133,28 @@ Answers change the design, so they are worth settling before Phase 0.
 6. **Web client framework** for Phase 9 — or a native client, which changes that estimate
    substantially.
 7. **Name.** "Hearth" is a working title with no trademark clearance behind it.
-8. **Observation session (§7.6)** — do you want to run it, and when? 132 `[OBS] PENDING` items
-   are waiting on it. Phases 0–2 do not depend on any of them; Phase 4 depends on §5.2, and
-   Phase 9 depends on §6.2.
+8. **Observation session (§7.6)** — do you want to run it, and when? 128 `[OBS] PENDING`
+   items are waiting on it (down from 132; four were settled from first-party documentation on
+   2026-12-17, see §0.6 S6–S10). Phases 0–3 do not depend on any of them. Phase 4's dependency
+   has shrunk to **four** items in §5.2, of which only three are genuinely observation-only:
+   the hierarchy-violation error state, propagation latency, and whether a revoked permission
+   loses the user's draft. Phase 9 still depends on §6.2 in full.
+9. **Should shelves carry grants that rooms inherit? (New, 2026-12-17.)** §8.6 D1 made a
+   `shelf` purely organizational — one level, no nesting, no permission role whatsoever. S9
+   shows the precedent does the opposite: a category is a permission-propagation mechanism
+   with an explicit **synced / not-synced** state per channel, where a synced channel's grants
+   "completely match" the category's and update automatically when it changes, and editing any
+   single grant on the channel breaks the sync. That is a real operator affordance this design
+   currently has no answer to — setting up twenty rooms identically would mean twenty copies of
+   the same grants, with nothing keeping them aligned.
+
+   Three options, in rising cost: (a) leave shelves organizational and accept the copying;
+   (b) add shelf-level grants that rooms resolve through as an extra tier in §12.3, which is
+   the precedent's model minus the sync/desync state machine; (c) implement sync state fully.
+   I lean to **(b)** — it gets the affordance with one more resolution tier and no stateful
+   divergence between a room and its shelf, and it is additive, so Phase 4 can ship without it
+   and gain it later. **This needs your answer before Phase 4 settles the grant schema**, since
+   (b) and (c) both change the `grant` table's shape.
 
 ---
 
@@ -2101,3 +2176,4 @@ server-side, threads included, and Phases 0–2 started while §7.6 stays pendin
 | 3 | 2026-12-17 | Phase 1 (Identity) implemented. Three corrections to this spec, all made because the code forced the question. (a) §12.1 described an MFA login without saying what carries state between the password step and the code step; implemented as a **typed, 5-minute JWT challenge** with an explicit `typ` claim, so a challenge is structurally unable to authorize a request — recorded here as a design addition, not a pre-existing fact. (b) §12.1's TOTP "±1 step" tolerance left a replay window inside that tolerance; closed with `account.mfa_last_step` and a conditional `UPDATE`, which also makes two concurrent sign-ins unable to both win. (c) The store layer initially compared session expiry against PostgreSQL `now()` while `refresh::decide` used the injected clock — two clocks for one rule, identical in production and divergent under test. Every store query now takes time as a parameter. Migration `0002_mfa_recovery.sql` adds `recovery_code`, `account.mfa_last_step`, and `security_event`. Registration's email-collision response is a **known enumeration vector**, documented in `handlers.rs::register` rather than quietly shipped: closing it needs email delivery, which no phase yet covers. |
 | 4 | 2026-12-17 | Phase 2 (Spaces, rooms, posts) implemented. Spec additions forced by the code: (a) §8.3 gave `event` a `PRIMARY KEY (stream_kind, stream_id, seq)` but nothing that *allocates* that seq — `max(seq)+1` races, so migration `0003_stream_head.sql` adds a `stream_head` counter allocated by `UPDATE ... RETURNING`, kept separate from `channel.seq_head` because post `seq` must stay dense over posts alone. (b) §12.3 is implemented as a pure function now rather than in Phase 4, because the alternative was a throwaway gate; steps 0, 1, 2, 4 and 5 are live and **step 3 (channel grants) is not**, with a test (`grants_are_not_yet_applied`) that fails the day a caller populates them, so Divergence 2 is switched on deliberately. Its mechanics are already tested. (c) `Caps` gained `Not` as complement *within* `ALL` rather than over `u64`, since a bitwise complement would set the reserved bits the 48-bit ceiling forbids. (d) §15 Phase 2 says nothing about how a second account reaches a space before invites exist (Phase 7); `POST /v1/spaces/{id}/join` is added for `open` spaces only and **refuses** `verified_email` and `invite_only` with `gate_unsatisfied`, rather than treating unimplemented gates as open. Editing another account's post is refused unconditionally and no capability will be added for it: moderation is removal, not rewriting. |
 | 5 | 2026-12-17 | Phase 3 (Gateway) implemented. Spec additions and corrections forced by the code: (a) §10.3 names the ops but not their numbers' authority; `Op` now carries `#[serde(into = "u8", try_from = "u8")]`, because `#[repr(u8)]` governs memory layout and **not** serde — without it `Op::Hello` serialized as `"Hello"`, violating §10.3's `{ "op": <u8> }`. (b) §10.4's "60 frames per 30 seconds, excluding `BEAT`" is implemented as a **fixed** window and the budget covers post-handshake commands only: `AUTH` and `RESUME` are already bounded by the handshake timeout and the per-account connection cap, so a client gets the full documented budget for actual commands. (c) §13.2's supersession rule says the oldest connection is superseded, but gave no definition of oldest; ordering by expiry is wrong, because every beat pushes expiry forward and so tracks last activity rather than age, and two sessions created in the same millisecond share a UUIDv7 timestamp. The session store now assigns a monotonic `created_order`. (d) §13.2 says a clean close destroys the session; the first implementation closed the socket without destroying it, so anyone holding the id could resume a session its owner had deliberately ended. A terminal or fresh-session close code now also destroys it, while a transient one does not — resuming is precisely what those codes tell the client to do. (e) §13.1 specifies Redis for session storage; the implementation is a trait with an **in-process** store, which means a client reconnecting to a *different* gateway process will not find its session and will be told to re-`AUTH`. That is a correct, visible degradation rather than a silent gap, but horizontal scaling needs the Redis implementation before it is useful, and **no Redis is installed on the development machine**, so the `redis-bus` path compiles and lints but remains unexercised. (f) A client is implicitly subscribed to its own account stream whether it asks or not, since session revocations and chat-list changes must not be missable by a client that forgot to subscribe. (g) A subscription request for a stream the account cannot see is **filtered out rather than refused**, so one stale room does not cost a client its whole connection; the omission is visible through `READY`'s `heads`. |
+| 6 | 2026-12-17 | Documentation pass on §5, no observation session. Five first-party help-centre articles added as S6–S10 — public pages, no account, no tooling against the product. This **narrows §0.6's scope caveat**: S6–S10 are the vendor documenting its own client, not the third-party app platform, and S6 states the channel-permission resolution order independently of S1 in end-user terms, with the two agreeing. Four §5.2 markers became `[DOC]`: the three-state overwrite control and its meanings, capability grouping, hidden text channels being **absent** rather than locked (confirming **I5**, now struck as an inference), and the existence of a role-*preview* feature rather than a computed effective-permissions readout. Counter-caveat recorded: these articles are stamped 1–6 years old and describe intended behavior, which is weaker evidence than watching the product. **I4 is largely withdrawn**, and with it my recommendation on Divergence 2: S6 makes clear a channel-tier deny beats a community-tier grant and a member-specific deny beats every role, so muting works under the ordinary configuration and always has a per-member escape hatch. The surprise needs an operator to have granted a channel-tier allow to another role. §16 Q3 now recommends **reverting** Divergence 2, reversing the position earlier drafts argued. New **§16 Q9**: S9 documents categories as a permission-propagation mechanism with synced/not-synced state, which §8.6 D1 does not model at all — shelves are purely organizational here, so configuring twenty rooms alike means twenty unlinked copies of the same grants. Needs an answer before Phase 4 fixes the `grant` schema. Pending count 132 → 128. |

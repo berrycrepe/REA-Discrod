@@ -276,8 +276,10 @@ point it at on the development machine.
 | 7 | Invites, moderation tooling, rate limits |
 | 8–10 | Uploads, the web client, hardening |
 
-Also outstanding: the observation session of §7.6 — **132 observations still pending, none
-recorded**. Phases 0–3 never needed it; Phase 4 depends on §5.2 and Phase 9 on §6.2.
+Also outstanding: the observation session of §7.6 — **128 observations still pending, none
+recorded**. Four were settled from first-party documentation on 2026-12-17 (§0.6 S6–S10)
+rather than by observation, and are tagged `[DOC]` accordingly. Phases 0–3 never needed any of
+them; Phase 4's dependency is now **four** items in §5.2, and Phase 9 still needs §6.2 whole.
 Pass 3, the one that unblocks Phase 4, is written up as an executable runbook in
 [OBSERVATION_RUNBOOK.md](OBSERVATION_RUNBOOK.md) with results recorded in
 [OBSERVATION_LOG.md](OBSERVATION_LOG.md). Re-derive the count rather than trusting this

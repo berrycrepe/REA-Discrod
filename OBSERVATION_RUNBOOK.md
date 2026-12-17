@@ -7,6 +7,46 @@ Record results in [OBSERVATION_LOG.md](OBSERVATION_LOG.md), which has one empty 
 experiment. Anything you cannot confirm safely stays `UNKNOWN` with a reason — a blank is
 better than a guess, and a guess here becomes a design decision.
 
+## Status after the documentation pass of 2026-12-17 — read this first
+
+Most of this runbook has been answered without running it. On 2026-12-17 I read five
+first-party help-centre articles (§0.6 S6–S10) — public pages, no sign-in, no account, no
+tooling against the product — and they settle more than I had credited. Four `[OBS] PENDING`
+markers became `[DOC]`; the spec's count went 132 → 128.
+
+| Experiment | Status now |
+|---|---|
+| **E1** allow-wins example | **Answered** by S6, which states the resolution order independently of the developer docs. Run only to confirm the product matches its own documentation. |
+| **E2** when the surprise bites | **Answered** by S6, mechanically. A channel-tier deny beats a community-tier grant, so E2b and E2c are blocked and only E2a sends. This was the experiment I called "the important one"; it turned out to be derivable. **E2d — how the block presents to the user — is still unanswered** and is the part worth running. |
+| **E3** member-specific overwrite | **Answered** by S6: member denies apply after all role allows, so a per-member deny always wins. |
+| **E4** administrator bypass | **Partly answered.** S9: the owner "will always have access to everything"; S10: `ADMINISTRATOR` "grants full access to all permissions". Neither states the overwrite *bypass* in client terms; S1 does. Low value to run. |
+| **E5** hierarchy violation | **Unanswered. Worth running.** No source describes what a user sees. |
+| **E6** hidden channel | **Answered** by S8, verbatim: a text channel you cannot view is **absent** from the channel list. Confirms I5. |
+| **E7** effective-permissions view | **Answered** by S10, and not as I assumed — see below. |
+| **E8** editor control shapes | **Mostly answered** by S7 (three states, groups, wording). E8c — whether anything warns you a grant is ineffective — is unanswered. |
+| **E9** propagation latency | **Unanswered. Worth running.** |
+| **E10** revocation mid-compose | **Unanswered. Worth running**, and it is the one with a direct design consequence. |
+
+**So the pass is now four observations, not eleven:** E2d, E5, E8c, E9, E10. Twenty minutes,
+not forty.
+
+**Two findings worth knowing before you run anything.**
+
+*My recommendation on Divergence 2 has reversed.* S6 shows the allow-wins surprise is narrow:
+muting works under the ordinary configuration, and a member-specific deny is a guaranteed
+escape hatch. Inverting a documented resolution rule every operator already knows is no longer
+a good trade. §16 Q3 now recommends reverting it — the opposite of what I argued in the spec.
+
+*There is an effective-permissions feature, but it is a preview, not an explanation.* S10's
+"View Server As Role" renders the community as a holder of selected roles would see it. It
+shows which channels appear; it never shows which grant decided that, and being role-based it
+cannot reflect member-specific overwrites — the tier S6 applies last, which decides the hardest
+cases. §12.7's resolver trace is still worth building, but the spec should no longer imply
+nothing comparable exists.
+
+*A gap this opened:* categories carry permissions in the precedent and shelves do not in this
+design. That is now §16 Q9, and it needs your answer before Phase 4 fixes the grant schema.
+
 ## What I do and do not do
 
 - **You drive every sign-in.** I never see, handle, store or ask for a credential.
