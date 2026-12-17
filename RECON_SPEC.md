@@ -667,6 +667,13 @@ understanding why the precedent is the way it is.
 
 ### 7.6 Observation session plan
 
+**Pass 3 is written up as an executable runbook** in `OBSERVATION_RUNBOOK.md`, with results
+recorded in `OBSERVATION_LOG.md`. Read the runbook's own preamble before running it: it
+corrects an overstatement made earlier in this spec about what the pass can settle. §5.1's
+allow-wins behaviour is `[DOC]` and authoritative; the pass confirms the live product matches
+it, and — more usefully — establishes *when* the resulting surprise actually bites, which is
+what decides I4 and therefore Divergence 2.
+
 When you are ready, with two test accounts of yours:
 
 1. **Setup.** Test account A creates a Space; test account B joins by invite. You drive both
