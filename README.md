@@ -601,6 +601,23 @@ clean — while this order can only leave unreferenced garbage. And attachment r
 the post's own transaction**, so a post can't mention a file that isn't there and an attachment
 can't point at a rolled-back post.
 
+### After Phase 8 — a dropped hand-off, fixed
+
+Being **@-mentioned in a thread now adds you to it**, which the spec has specified since Draft 2
+and which nothing implemented. Phase 5 declared it as waiting on Phase 6's mention extraction;
+Phase 6 built the extraction and never wired this up, and didn't note the omission either. An
+audit of what was left found it.
+
+The three negative rules are tested as hard as the positive one, because this is the kind of
+feature whose failure mode is a security hole rather than a missing convenience:
+
+- **A mention cannot get you into a private thread.** In a `members`-access thread the
+  participation list *is* the access list, so if a mention added people, anyone who could post
+  in the parent room could let themselves in by naming themselves.
+- **A mention doesn't add someone who can't see the parent room.**
+- **`@all`, role mentions and reply pings add nobody.** A broadcast resolving to a membership
+  insert would turn one post into an unbounded write.
+
 ### Not implemented yet
 
 | Phase | What is missing |

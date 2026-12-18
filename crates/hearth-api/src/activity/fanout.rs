@@ -170,6 +170,39 @@ pub async fn fan_out(
             }
         }
 
+        // §12.5.1 membership path 3: being @-mentioned in a thread adds you to it.
+        //
+        // Done here rather than in the post's transaction because the spec's condition is
+        // "if it can view the thread", which needs the capability resolver per mentioned
+        // account — and `can_view` above has just run it. Resolving N accounts inside a write
+        // transaction holding row locks would be the same work in a worse place.
+        //
+        // The consequence is that the row lands after the post commits, so a fan-out failure
+        // loses the follow. That is acceptable precisely because, for a `'room'` thread,
+        // `channel_member` is a *participation* list for notification routing and not an
+        // access list — a lost row costs someone an auto-follow, never visibility. For a
+        // `'members'` thread, where it would be an access list, this path does not apply at
+        // all.
+        if channel.kind == "thread"
+            // Only `'room'` threads. §12.5.1 makes explicit addition "the only inbound path
+            // besides creation" for a `'members'` thread, so a mention must not be a way in
+            // — otherwise anyone who could post in the parent room could admit themselves to
+            // a private thread by naming themselves in it.
+            && channel.thread_access.as_deref() != Some("members")
+            // Direct mentions only, deliberately. `stored.accounts` rather than
+            // `targeting.direct`, which also covers a reply ping — the spec's path is
+            // "@-mentioned", and a reply is not that. Role mentions and `@all` are excluded
+            // for the same reason plus a practical one: `@all` would add an entire space to
+            // one thread's participation list, turning a mention into an unbounded write.
+            && stored.accounts.contains(&recipient)
+            // The spec's own condition. For a thread this already incorporates parent-room
+            // `CH_VIEW`, because thread access resolves through the parent.
+            && can_view
+        {
+            hearth_store::channel::add_channel_member(&state.db, channel.id, recipient, now)
+                .await?;
+        }
+
         let outcome = notify::decide(recipient, author, can_view, blocked, &pref, targeting, now);
 
         if outcome.counts_as_mention() {

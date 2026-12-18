@@ -153,6 +153,24 @@ impl Harness {
             .expect("force scan state");
     }
 
+    /// Whether a membership row exists, read directly.
+    ///
+    /// Needed where the account cannot see the channel at all, so no endpoint of theirs can
+    /// report it — the absence of a row is exactly what such a test must assert.
+    pub async fn is_channel_member(&self, channel_id: &str, account_id: &str) -> bool {
+        let cid: uuid::Uuid = channel_id.parse().expect("channel id");
+        let aid: uuid::Uuid = account_id.parse().expect("account id");
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM channel_member WHERE channel_id = $1 AND account_id = $2",
+        )
+        .bind(cid)
+        .bind(aid)
+        .fetch_one(&self.pool)
+        .await
+        .expect("count")
+            > 0
+    }
+
     pub async fn req(
         &self,
         method: &str,

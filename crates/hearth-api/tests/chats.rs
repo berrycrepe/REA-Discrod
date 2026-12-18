@@ -782,3 +782,228 @@ async fn a_thread_on_a_post_in_an_invisible_room_is_not_found() {
     let (status, body) = start_thread(&h, &outsider, &post_id, "room").await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }
+
+// ------------------------------------------- §12.5.1 path 3: mention-based addition
+
+/// Whether `who` is following `thread_id`, read from the thread list of its parent room.
+async fn is_following(
+    h: &common::Harness,
+    who: &Actor,
+    room: &str,
+    thread_id: &str,
+) -> Option<bool> {
+    let (status, list) = h
+        .get(&format!("/v1/channels/{room}/threads"), &who.access)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    list.as_array()
+        .expect("array")
+        .iter()
+        .find(|t| t["id"] == thread_id)
+        .map(|t| t["following"] == true)
+}
+
+#[tokio::test]
+async fn being_mentioned_in_a_thread_adds_you_to_it() {
+    // §12.5.1 membership path 3. Implemented after Phase 6 supplied the mention extraction
+    // it was waiting on; Phase 6 delivered the extraction and never wired this up.
+    let h = harness_or_skip!();
+    let owner = h.actor("mt-o").await;
+    let named = h.actor("mt-n").await;
+    let bystander = h.actor("mt-b").await;
+    let space = h.space(&owner, "Mention Threads").await;
+    join(&h, &named, &space).await;
+    join(&h, &bystander, &space).await;
+    let room = h.room(&owner, &space, "general").await;
+
+    let (_, post) = h.say(&owner, &room, "root").await;
+    let post_id = post["id"].as_str().expect("id").to_owned();
+    let (_, thread) = start_thread(&h, &owner, &post_id, "room").await;
+    let thread_id = thread["id"].as_str().expect("id").to_owned();
+
+    // Neither is following yet.
+    assert_eq!(
+        is_following(&h, &named, &room, &thread_id).await,
+        Some(false)
+    );
+    assert_eq!(
+        is_following(&h, &bystander, &room, &thread_id).await,
+        Some(false)
+    );
+
+    let (status, _) = h
+        .say(
+            &owner,
+            &thread_id,
+            &format!("@[{}] have a look", named.account_id),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    assert_eq!(
+        is_following(&h, &named, &room, &thread_id).await,
+        Some(true),
+        "a mentioned account was not added to the thread"
+    );
+    // And only the person named: a mention is not an invitation to the whole room.
+    assert_eq!(
+        is_following(&h, &bystander, &room, &thread_id).await,
+        Some(false),
+        "someone who was not mentioned was added"
+    );
+}
+
+#[tokio::test]
+async fn a_mention_cannot_admit_anyone_to_a_members_thread() {
+    // The case that decides the whole design. §12.5.1 makes explicit addition "the only
+    // inbound path besides creation" for a `'members'` thread, because there
+    // `channel_member` *is* the access list — so if a mention added someone, anyone who
+    // could post in the parent room could admit themselves to a private thread by naming
+    // themselves in it.
+    let h = harness_or_skip!();
+    let owner = h.actor("mx-o").await;
+    let outsider = h.actor("mx-x").await;
+    let space = h.space(&owner, "Private Threads").await;
+    join(&h, &outsider, &space).await;
+    let room = h.room(&owner, &space, "general").await;
+
+    let (_, post) = h.say(&owner, &room, "root").await;
+    let post_id = post["id"].as_str().expect("id").to_owned();
+    let (_, thread) = start_thread(&h, &owner, &post_id, "members").await;
+    let thread_id = thread["id"].as_str().expect("id").to_owned();
+
+    // The owner names the outsider inside the private thread.
+    let (status, _) = h
+        .say(
+            &owner,
+            &thread_id,
+            &format!("@[{}] come in", outsider.account_id),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // The thread is still invisible to them: not in the list, and not readable.
+    assert_eq!(
+        is_following(&h, &outsider, &room, &thread_id).await,
+        None,
+        "a 'members' thread became visible to someone who was merely mentioned"
+    );
+    let (status, body) = h
+        .get(&format!("/v1/channels/{thread_id}/posts"), &outsider.access)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert!(!body.to_string().contains("come in"), "{body}");
+}
+
+#[tokio::test]
+async fn a_mention_does_not_add_someone_who_cannot_view_the_parent_room() {
+    // The spec's own condition on path 3 is "if it can view the thread", and for a thread
+    // that resolves through the parent room.
+    let h = harness_or_skip!();
+    let owner = h.actor("mv2-o").await;
+    let blind = h.actor("mv2-b").await;
+    let space = h.space(&owner, "Hidden Parent").await;
+    join(&h, &blind, &space).await;
+    let room = h.room(&owner, &space, "general").await;
+
+    let (_, post) = h.say(&owner, &room, "root").await;
+    let post_id = post["id"].as_str().expect("id").to_owned();
+    let (_, thread) = start_thread(&h, &owner, &post_id, "room").await;
+    let thread_id = thread["id"].as_str().expect("id").to_owned();
+
+    // Deny CH_VIEW on the parent room for the base role.
+    let (_, roles) = h
+        .get(&format!("/v1/spaces/{space}/roles"), &owner.access)
+        .await;
+    let base = roles
+        .as_array()
+        .expect("roles")
+        .iter()
+        .find(|r| r["is_base"] == true)
+        .expect("base role")["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+    let (status, body) = h
+        .req(
+            "PUT",
+            &format!("/v1/channels/{room}/grants"),
+            Some(&owner.access),
+            Some(serde_json::json!({
+                "subject_kind": "role", "subject_id": base,
+                "allow": [], "deny": ["CH_VIEW"],
+            })),
+            &[],
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, _) = h
+        .say(
+            &owner,
+            &thread_id,
+            &format!("@[{}] you cannot see this", blind.account_id),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // They cannot see the room, so they cannot see the thread list at all — and no
+    // membership row was created on their behalf.
+    let (status, _) = h
+        .get(&format!("/v1/channels/{thread_id}/posts"), &blind.access)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(
+        !h.is_channel_member(&thread_id, &blind.account_id).await,
+        "a mention added someone who cannot view the parent room"
+    );
+}
+
+#[tokio::test]
+async fn a_broadcast_or_role_mention_does_not_add_the_whole_space_to_a_thread() {
+    // Path 3 is "@-mentioned", meaning named directly. `@all` resolving to a membership
+    // insert would turn one post into an unbounded write against the participation list.
+    let h = harness_or_skip!();
+    let owner = h.actor("mz-o").await;
+    let member = h.actor("mz-m").await;
+    let space = h.space(&owner, "Broadcast Threads").await;
+    join(&h, &member, &space).await;
+    let room = h.room(&owner, &space, "general").await;
+
+    let (_, post) = h.say(&owner, &room, "root").await;
+    let post_id = post["id"].as_str().expect("id").to_owned();
+    let (_, thread) = start_thread(&h, &owner, &post_id, "room").await;
+    let thread_id = thread["id"].as_str().expect("id").to_owned();
+
+    let (status, _) = h.say(&owner, &thread_id, "@all gather round").await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(
+        is_following(&h, &member, &room, &thread_id).await,
+        Some(false),
+        "@all added a non-participant to the thread"
+    );
+
+    // A reply ping is likewise not a mention for this purpose.
+    let (_, root_reply) = h.say(&member, &room, "something to quote").await;
+    let quoted = root_reply["id"].as_str().expect("id").to_owned();
+    let (status, body) = h
+        .req(
+            "POST",
+            &format!("/v1/channels/{thread_id}/posts"),
+            Some(&owner.access),
+            Some(serde_json::json!({ "body": "quoting you", "reply_to_id": quoted })),
+            &[("idempotency-key", &uuid::Uuid::new_v4().to_string())],
+        )
+        .await;
+    // The quoted post is in the room, not the thread, so it pings nobody (§12.6 rule 5);
+    // either way the member must not have been added by it.
+    assert!(
+        status == StatusCode::CREATED || status == StatusCode::UNPROCESSABLE_ENTITY,
+        "{body}"
+    );
+    assert_eq!(
+        is_following(&h, &member, &room, &thread_id).await,
+        Some(false),
+        "a reply ping added someone to the thread"
+    );
+}
