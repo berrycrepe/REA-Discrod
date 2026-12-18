@@ -84,6 +84,26 @@ impl StreamAccess for GateAccess {
         })
     }
 
+    fn chats_for<'a>(
+        &'a self,
+        account_id: uuid::Uuid,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<uuid::Uuid>> + Send + 'a>> {
+        Box::pin(async move {
+            match hearth_store::channel::list_chats(
+                &self.state.db,
+                AccountId::from_uuid(account_id),
+            )
+            .await
+            {
+                Ok(chats) => chats.into_iter().map(|c| c.id.into_uuid()).collect(),
+                Err(err) => {
+                    tracing::warn!(error = %err, "chat list for READY failed");
+                    Vec::new()
+                }
+            }
+        })
+    }
+
     fn spaces_for<'a>(
         &'a self,
         account_id: uuid::Uuid,

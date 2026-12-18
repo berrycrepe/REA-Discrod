@@ -7,6 +7,7 @@
 
 pub mod access;
 pub mod auth;
+pub mod chats;
 pub mod config;
 pub mod error;
 pub mod gate_access;

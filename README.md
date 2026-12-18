@@ -7,13 +7,14 @@ Design and recon notes: [RECON_SPEC.md](RECON_SPEC.md). Read §8 (data model), �
 structural — several decisions there are deliberate departures from the obvious choice, and
 each records why.
 
-> **Status: Phases 0–4 of 11 complete.** Accounts, spaces, rooms and messages work over
-> REST; a WebSocket gateway delivers them live with resume-after-disconnect; and roles,
-> ranks, per-channel and per-shelf grants, an audit log and an explainable permission
-> resolver are in place. DMs, threads, reactions, search and invites are not implemented.
-> Gateway sessions are held **in process**, so resume works within one server and not across
-> a restart or a second instance. See [What each phase added](#what-each-phase-added) below,
-> and §15 of the spec for the full plan.
+> **Status: Phases 0–5 of 11 complete.** Accounts, spaces, rooms, messages, direct messages
+> and threads work over REST; a WebSocket gateway delivers them live with
+> resume-after-disconnect; and roles, ranks, per-channel and per-shelf grants, blocking, an
+> audit log and an explainable permission resolver are in place. Reactions, read cursors,
+> search and invites are not implemented. Gateway sessions are held **in process**, so resume
+> works within one server and not across a restart or a second instance. See
+> [What each phase added](#what-each-phase-added) below, and §15 of the spec for the full
+> plan.
 
 ## Requirements
 
@@ -92,6 +93,14 @@ Migrations run at startup unless `HEARTH_MIGRATE_ON_START=false`.
 | `POST /v1/channels/:id/posts` | Post. **`Idempotency-Key` header required.** |
 | `PATCH / DELETE /v1/posts/:id` | Edit your own; delete your own or, with the capability, anyone's. |
 | `GET /v1/gate?v=1&encoding=json` | WebSocket gateway. Live events, heartbeats carrying acknowledgements, resume-after-disconnect. |
+| `POST /v1/chats` | Open a chat. A 1:1 dedupes on a digest of its participants; a group does not. |
+| `GET /v1/me/chats` | Your chats. A 1:1 you have blocked is omitted from **your** copy only. |
+| `POST /v1/posts/:pid/thread` | Start a thread on a room message. One thread per post, enforced by index. |
+| `GET /v1/channels/:cid/threads` | Threads of a room. A `members` thread you are not in is **absent**. |
+| `PUT / DELETE /v1/channels/:cid/membership` | Follow or leave a thread; leave a chat. Self-follow does not reach a `members` thread. |
+| `POST /v1/channels/:cid/members/:aid` | Add someone to a `members` thread or a group chat. |
+| `GET /v1/me/blocks` | Accounts you have blocked. There is no reverse view, by design. |
+| `PUT / DELETE /v1/me/blocks/:aid` | Block or unblock. Idempotent, and silent about whether the account exists. |
 | `GET / POST /v1/spaces/:id/roles` | List and create roles. A new role is created at the **bottom** of the rank order. |
 | `PATCH / DELETE /v1/spaces/:id/roles/:rid` | Edit or delete a role. The base role cannot be deleted. |
 | `PUT /v1/spaces/:id/roles/order` | Reorder every non-base role, in one statement. Takes the whole order. |
@@ -349,11 +358,74 @@ Both behaviours are pinned by tests rather than left to be discovered.
   `ROOM_MANAGE` granted nothing at all and `SPACE_EDIT` granted control of rooms. Nothing
   caught it in Phase 2 because only owners, who hold every capability, ever used those routes.
 
+### Phase 5 — Chats and threads
+
+The payoff for the one-table channel model. Direct messages and threads are `channel` rows of
+a different `kind`, so posting, pagination, idempotency, the outbox, live delivery and resume
+all work in them without a line of new code — the work was in **access**, which is genuinely
+different for each kind.
+
+| New function | What you can now do |
+|---|---|
+| `POST /v1/chats` | Open a direct message or a group chat of up to 16 |
+| `GET /v1/me/chats` | List your conversations, most recently active first |
+| `POST /v1/posts/:pid/thread` | Branch a discussion off a room message |
+| `GET /v1/channels/:cid/threads` | List a room's threads |
+| `PUT`/`DELETE /v1/channels/:cid/membership` | Follow or leave a thread; leave a group chat |
+| `POST /v1/channels/:cid/members/:aid` | Bring someone into a members-only thread or a group |
+| `GET`/`PUT`/`DELETE /v1/me/blocks[/:aid]` | Block and unblock |
+
+**Opening the same 1:1 twice gives you the same conversation.** `chat_key` holds a SHA-256
+digest of the sorted participant ids, so whichever side opens it, it is one channel. Group
+chats are deliberately **not** deduped: two groups with the same members are two
+conversations, which is what people expect of a group and not of a 1:1. For the same reason a
+1:1 cannot be grown into a group — the digest covers the original pair, so the chat would
+become reachable again as a "new" 1:1 while also being a group.
+
+**A chat is unreachable from every space role, the owner's included.** It has no `space_id`,
+so there is no role, grant, rank or ownership that can reach it. The test proves it the hard
+way: the space owner holds every capability, both participants are members of their space, and
+the owner still gets `not_found` on the channel, its history and its effective capabilities.
+
+**A thread's access is its parent room's, re-checked on every read.** Threads are
+**room-public** by default: anyone who can see the room can read and post, with no join step.
+`channel_member` is a *participation* list — it routes notifications and is **not** an access
+list, the opposite of a chat. The `'members'` mode narrows a thread to a named list, but it can
+only ever narrow: parent-room `CH_VIEW` is re-checked at read time, so revoking someone's
+access to a room takes their threads with it **instantly**, with no cleanup job, and a stale
+`channel_member` row grants nothing. That is asserted directly — the test leaves the member in
+the thread's member list while taking the room away.
+
+**Posting in a thread needs `CH_POST_THREAD`, not `CH_POST`.** That is why they are separate
+bits: a room can be announcement-only at the top level while discussion continues underneath
+it. Posting also auto-follows (§12.5.1 path 2), inside the same transaction as the post — a
+client that saw its own message appear and then missed the replies to it would be a bug nobody
+could reproduce.
+
+**Blocking is a chat-surface control and nothing more.** A block makes a 1:1 read-only in both
+directions, keeps the history visible to both, and hides the conversation from the
+**blocker's** list only — making it vanish for the blocked account would itself be the
+disclosure. It never hides room posts: suppressing a member's messages in a shared room breaks
+the conversation for everyone else, so that is moderation's job. It does not dissolve a group
+chat either, because enforcing it there would let one participant silence another in front of
+everybody. And a blocked account is **indistinguishable** from a privacy setting: trying to
+open a chat with someone who has blocked you returns exactly what you get for an account id
+that was never real — same code, same message, asserted by comparing the two responses field
+by field.
+
+**`READY` now carries your chats.** Without it a client would have to make a REST call before
+it could subscribe to its own direct messages, on every single reconnect. A chat belongs to no
+space, so `spaces` cannot imply it.
+
+Two constraints added in migration `0005` and verified against the live database rather than
+assumed: `ux_channel_root_post` allows one thread per post, so a double-click cannot split a
+discussion across two threads; and a trigger refuses to hang a thread off anything but a room,
+which the API reports as a 422 before the database ever sees it.
+
 ### Not implemented yet
 
 | Phase | What is missing |
 |---|---|
-| 5 | Direct messages and threads |
 | 6 | Reactions, read cursors, notifications |
 | 7 | Search |
 | 8 | Invites, moderation tooling, rate limits |
@@ -362,8 +434,10 @@ Both behaviours are pinned by tests rather than left to be discovered.
 Also outstanding: the observation session of §7.6 — **128 observations still pending, none
 recorded**. Four were settled from first-party documentation on 2026-12-17 (§0.6 S6–S10)
 rather than by observation, and are tagged `[DOC]` accordingly. Phases 0–3 never needed any of
-them, and Phase 4 shipped without them — the one question that mattered, whether to keep
-Divergence 2, was settled from documentation instead (see below). Phase 9 still needs §6.2
+them, and Phases 4 and 5 shipped without them — the one question that mattered, whether to
+keep Divergence 2, was settled from documentation instead (see below). The §3 markers on
+direct messages were **not** needed for Phase 5 either: every rule it implements comes from
+§12.5, which is Hearth's own design, not from anything observed. Phase 9 still needs §6.2
 whole. Pass 3 is written up as an executable runbook in
 [OBSERVATION_RUNBOOK.md](OBSERVATION_RUNBOOK.md) with results recorded in
 [OBSERVATION_LOG.md](OBSERVATION_LOG.md). Re-derive the count rather than trusting this

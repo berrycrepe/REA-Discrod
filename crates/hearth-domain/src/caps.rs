@@ -279,6 +279,26 @@ impl Caps {
             | Self::CH_POST_THREAD.0,
     );
 
+    /// What a chat participant holds (§12.5).
+    ///
+    /// A chat has no roles and no space, so this is the whole of it — being in
+    /// `channel_member` is the entire authorization story, and no role in any space can add
+    /// to or subtract from it. Deliberately excludes `CH_THREAD_CREATE` and
+    /// `CH_POST_THREAD`: a thread hangs off a room, which `tr_thread_parent_is_room`
+    /// enforces in the database. Also excludes `CH_PIN`, which has no surface before Phase 6,
+    /// and every `CH_MENTION_*`, which name roles and broadcasts a chat does not have.
+    pub const CHAT_PARTICIPANT: Self = Self(
+        Self::CH_VIEW.0
+            | Self::CH_HISTORY.0
+            | Self::CH_POST.0
+            | Self::CH_POST_EDIT_OWN.0
+            | Self::CH_POST_DELETE_OWN.0
+            | Self::CH_MARK_ADD.0
+            | Self::CH_MARK_JOIN.0
+            | Self::CH_ATTACH.0
+            | Self::CH_EMBED.0,
+    );
+
     /// The name of the lowest set bit, for error detail.
     ///
     /// Capability checks are nearly always for a single capability, so this names it without

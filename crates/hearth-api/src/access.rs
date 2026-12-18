@@ -22,9 +22,24 @@ use crate::state::AppState;
 #[derive(Debug, Clone)]
 pub struct ChannelAccess {
     pub channel: ChannelRow,
-    pub space_id: SpaceId,
+    /// `None` for a chat, which belongs to no space (§12.5). Optional rather than a
+    /// placeholder so a caller that needs a space has to say what it does without one.
+    pub space_id: Option<SpaceId>,
     pub caps: Caps,
+    /// Whether the actor owns the channel's space. Always `false` for a chat: a chat has no
+    /// owner, and §12.5 is explicit that no administrator of any space can reach one.
     pub is_owner: bool,
+}
+
+impl ChannelAccess {
+    /// The space this channel belongs to, or `Internal` if it has none.
+    ///
+    /// For callers that only ever run on rooms. Returning an error beats `expect`, because
+    /// the invariant is enforced by a `match` on `kind` several frames away.
+    pub fn space(&self) -> ApiResult<SpaceId> {
+        self.space_id
+            .ok_or_else(|| ApiError::code(ErrorCode::Internal))
+    }
 }
 
 /// Resolves what `actor` may do in a space, with no channel in play.
@@ -61,7 +76,11 @@ pub async fn space_caps(
     Ok((caps, actor == facts.owner_id))
 }
 
-/// Resolves what `actor` may do in a channel.
+/// Resolves what `actor` may do in a channel, whichever of the three kinds it is.
+///
+/// One entry point for every kind, so a handler cannot accidentally authorize a chat under
+/// room rules. Each kind gathers different facts and they all end in the same
+/// `authz::resolve`; there is no second decision procedure anywhere.
 pub async fn channel_access(
     state: &AppState,
     channel_id: ChannelId,
@@ -71,16 +90,26 @@ pub async fn channel_access(
         .await?
         .ok_or_else(|| ApiError::code(ErrorCode::NotFound))?;
 
-    // Phase 2 creates only rooms. Threads and chats arrive in Phase 5; refusing them here
-    // rather than guessing a shape means an unfinished path fails loudly instead of
-    // resolving under the wrong rules.
-    let space_id = match channel.kind.as_str() {
-        "room" => channel
-            .space_id
-            .ok_or_else(|| ApiError::code(ErrorCode::Internal))?,
-        _ => return Err(ApiError::code(ErrorCode::NotFound)),
-    };
+    match channel.kind.as_str() {
+        "room" => room_access(state, channel, actor).await,
+        "chat" => chat_access(state, channel, actor).await,
+        "thread" => thread_access(state, channel, actor).await,
+        // An unknown kind is a schema the code has not caught up with. `not_found` rather
+        // than `internal`, because guessing a shape is how a channel gets authorized under
+        // the wrong rules.
+        _ => Err(ApiError::code(ErrorCode::NotFound)),
+    }
+}
 
+/// A room: space membership, roles, and both grant tiers.
+async fn room_access(
+    state: &AppState,
+    channel: ChannelRow,
+    actor: AccountId,
+) -> ApiResult<ChannelAccess> {
+    let space_id = channel
+        .space_id
+        .ok_or_else(|| ApiError::code(ErrorCode::Internal))?;
     let facts = hearth_store::space::member_facts(&state.db, space_id, actor)
         .await?
         .ok_or_else(|| ApiError::code(ErrorCode::NotFound))?;
@@ -90,7 +119,7 @@ pub async fn channel_access(
     // wrong — and the owner is one account per space, not a hot path worth optimising.
     let (shelf_grants, channel_grants) = hearth_store::role::grants_for_actor(
         &state.db,
-        channel_id,
+        channel.id,
         channel.shelf_id,
         space_id,
         actor,
@@ -117,26 +146,148 @@ pub async fn channel_access(
     // asking for effective capabilities — would otherwise answer 200 and confirm the room.
     // Phase 4 found exactly that hole, in two routes.
     if !caps.contains(Caps::CH_VIEW) {
-        return Err(ApiError::new(
-            hearth_domain::DomainError::new(ErrorCode::NotFound).redact_existence(),
-        ));
+        return Err(hidden());
     }
 
     Ok(ChannelAccess {
         channel,
-        space_id,
+        space_id: Some(space_id),
         caps,
         is_owner: actor == facts.owner_id,
     })
 }
 
-/// Resolves a channel for an administrator **without** the `CH_VIEW` gate.
+/// A chat: the member list is the whole of the authorization story (§12.5).
+///
+/// No space, no roles, no owner, no grants. The resolver is still the one that decides,
+/// because routing chats around it would create a second authorization path — and the gate
+/// that matters, `ChannelShape::Chat`, already lives there.
+async fn chat_access(
+    state: &AppState,
+    channel: ChannelRow,
+    actor: AccountId,
+) -> ApiResult<ChannelAccess> {
+    let in_member_list =
+        hearth_store::channel::is_channel_member(&state.db, channel.id, actor).await?;
+
+    let ctx = ChannelCtx {
+        actor,
+        // No account owns a chat. `nil` is never a real account id — every id this system
+        // mints is a UUIDv7 — so the owner branch in §12.3 step 2 cannot fire, which is what
+        // makes "no administrator of any space can read a chat" true by construction rather
+        // than by remembering to check.
+        space_owner: AccountId::from_uuid(uuid::Uuid::nil()),
+        // A space ban and a space membership are not facts about a chat. The chat's own gate
+        // below is authoritative, so these are set to let step 0 fall through to it.
+        is_banned: false,
+        is_member: true,
+        base_caps: Caps::CHAT_PARTICIPANT,
+        role_caps: Caps::NONE,
+        // A space mute does not reach a chat: muting is a moderator's tool within their
+        // space, and a chat is outside every space.
+        muted_until: None,
+        shape: ChannelShape::Chat { in_member_list },
+        shelf_grants: &[],
+        channel_grants: &[],
+    };
+    let caps = authz::resolve(&ctx, state.clock.now()).map_err(gate_to_error)?;
+
+    Ok(ChannelAccess {
+        channel,
+        space_id: None,
+        caps,
+        is_owner: false,
+    })
+}
+
+/// A thread: the parent room's capabilities, re-checked now (§12.5.1).
+///
+/// Parent access is never cached into `channel_member`. Losing `CH_VIEW` on the room loses
+/// every thread in it at once, with no cleanup job, and a stale membership row therefore
+/// cannot grant access to anything.
+async fn thread_access(
+    state: &AppState,
+    channel: ChannelRow,
+    actor: AccountId,
+) -> ApiResult<ChannelAccess> {
+    let parent_id = channel
+        .parent_id
+        .ok_or_else(|| ApiError::code(ErrorCode::Internal))?;
+    let space_id = channel
+        .space_id
+        .ok_or_else(|| ApiError::code(ErrorCode::Internal))?;
+
+    let parent = hearth_store::channel::find_channel(&state.db, parent_id)
+        .await?
+        .ok_or_else(|| ApiError::code(ErrorCode::NotFound))?;
+    let facts = hearth_store::space::member_facts(&state.db, space_id, actor)
+        .await?
+        .ok_or_else(|| ApiError::code(ErrorCode::NotFound))?;
+
+    // The PARENT's grants, not the thread's. A thread carries no grants of its own: §12.5.1
+    // gives it the room's permissions, narrowed at most by `thread_access = 'members'`.
+    let (shelf_grants, channel_grants) = hearth_store::role::grants_for_actor(
+        &state.db,
+        parent_id,
+        parent.shelf_id,
+        space_id,
+        actor,
+    )
+    .await?;
+
+    // Resolve the parent first. `parent_visible` is a fact about the room, computed with the
+    // room's own shape, so a thread cannot be made visible by a quirk of thread resolution.
+    let parent_ctx = ChannelCtx {
+        actor,
+        space_owner: facts.owner_id,
+        is_banned: facts.is_banned,
+        is_member: facts.is_member,
+        base_caps: facts.base_caps,
+        role_caps: facts.role_caps,
+        muted_until: facts.muted_until,
+        shape: ChannelShape::Room,
+        shelf_grants: &shelf_grants,
+        channel_grants: &channel_grants,
+    };
+    let parent_visible = authz::resolve(&parent_ctx, state.clock.now())
+        .is_ok_and(|caps| caps.contains(Caps::CH_VIEW));
+
+    let in_member_list =
+        hearth_store::channel::is_channel_member(&state.db, channel.id, actor).await?;
+    let access_is_members = channel.thread_access.as_deref() == Some("members");
+
+    let ctx = ChannelCtx {
+        shape: ChannelShape::Thread {
+            parent_visible,
+            access_is_members,
+            in_member_list,
+        },
+        ..parent_ctx
+    };
+    let caps = authz::resolve(&ctx, state.clock.now()).map_err(gate_to_error)?;
+
+    if !caps.contains(Caps::CH_VIEW) {
+        return Err(hidden());
+    }
+
+    Ok(ChannelAccess {
+        channel,
+        space_id: Some(space_id),
+        caps,
+        is_owner: actor == facts.owner_id,
+    })
+}
+
+/// Resolves a **room** for an administrator, without the `CH_VIEW` gate.
 ///
 /// Only the grant editor may use this. §12.3's Divergence 1 lets an admin be denied
 /// `CH_VIEW` on a room, and its stated mitigation is that `GRANT_MANAGE` can still repair
 /// the grant — which is impossible if every channel route first demands the view the admin
 /// just lost. The caller **must** require `GRANT_MANAGE` on the result; nothing weaker, or
-/// this becomes the disclosure hole the gate above exists to close.
+/// this becomes the disclosure hole the gate exists to close.
+///
+/// Rooms only. A chat has no grants to edit and a thread inherits its room's, so neither has
+/// an administrator's view to restore.
 pub async fn channel_admin_access(
     state: &AppState,
     channel_id: ChannelId,
@@ -145,12 +296,12 @@ pub async fn channel_admin_access(
     let channel = hearth_store::channel::find_channel(&state.db, channel_id)
         .await?
         .ok_or_else(|| ApiError::code(ErrorCode::NotFound))?;
-    let space_id = match channel.kind.as_str() {
-        "room" => channel
-            .space_id
-            .ok_or_else(|| ApiError::code(ErrorCode::Internal))?,
-        _ => return Err(ApiError::code(ErrorCode::NotFound)),
-    };
+    if channel.kind != "room" {
+        return Err(ApiError::code(ErrorCode::NotFound));
+    }
+    let space_id = channel
+        .space_id
+        .ok_or_else(|| ApiError::code(ErrorCode::Internal))?;
     let facts = hearth_store::space::member_facts(&state.db, space_id, actor)
         .await?
         .ok_or_else(|| ApiError::code(ErrorCode::NotFound))?;
@@ -178,10 +329,15 @@ pub async fn channel_admin_access(
     let caps = authz::resolve(&ctx, state.clock.now()).map_err(gate_to_error)?;
     Ok(ChannelAccess {
         channel,
-        space_id,
+        space_id: Some(space_id),
         caps,
         is_owner: actor == facts.owner_id,
     })
+}
+
+/// The one response a channel the actor cannot see is allowed to produce (§12.6).
+fn hidden() -> ApiError {
+    ApiError::new(hearth_domain::DomainError::new(ErrorCode::NotFound).redact_existence())
 }
 
 /// Resolves a channel for an account **with the reasoning attached** (§12.7).

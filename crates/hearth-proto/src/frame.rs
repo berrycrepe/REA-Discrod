@@ -157,6 +157,14 @@ pub struct Ready {
     pub session_id: uuid::Uuid,
     pub account_id: uuid::Uuid,
     pub spaces: Vec<uuid::Uuid>,
+    /// The account's chat channel ids (§12.5).
+    ///
+    /// Present for the same reason as `spaces`: without it a client must make a REST call
+    /// before it can subscribe to its own direct messages, on every single reconnect. A chat
+    /// belongs to no space, so `spaces` cannot imply it. Defaulted on deserialize so a client
+    /// built against the Phase 3 protocol still parses a Phase 5 `READY`.
+    #[serde(default)]
+    pub chats: Vec<uuid::Uuid>,
     /// Current head of every subscribed stream, so a client knows immediately whether its
     /// cached state is behind without waiting for an event.
     pub heads: Vec<Ack>,

@@ -765,3 +765,125 @@ async fn close_codes_classify_into_the_documented_client_actions() {
         "a drain asked the client to move; making it wait extends the outage"
     );
 }
+
+// ---------------------------------------------------------------- Phase 5
+
+#[tokio::test]
+async fn a_chat_stream_delivers_to_participants_and_nobody_else() {
+    // §12.5 over the socket as well as over REST. The gateway resolves channel streams
+    // through the same `channel_access`, so this is really a test that it does — a second
+    // authorization path for the socket is exactly the bug this asserts against.
+    let h = harness_or_skip!();
+    let server = h.serve().await;
+    let a = h.actor("gca").await;
+    let b = h.actor("gcb").await;
+    let outsider = h.actor("gcx").await;
+
+    let (status, chat) = h
+        .post(
+            "/v1/chats",
+            &a.access,
+            serde_json::json!({ "participant_ids": [b.account_id] }),
+        )
+        .await;
+    assert_eq!(status, axum::http::StatusCode::CREATED, "{chat}");
+    let chat_id = chat["id"].as_str().expect("id").to_owned();
+
+    let (mut participant, _) =
+        connect_and_auth(&server.base, &b.access, vec![channel_stream(&chat_id)]).await;
+    let (mut stranger, ready) = connect_and_auth(
+        &server.base,
+        &outsider.access,
+        vec![channel_stream(&chat_id)],
+    )
+    .await;
+
+    // The outsider's subscription is dropped rather than refused, and `READY.heads` is how
+    // they can tell: the chat is simply not in it.
+    let heads: Vec<String> = ready.heads.iter().map(|ack| ack.id.to_string()).collect();
+    assert!(
+        !heads.contains(&chat_id),
+        "a chat stream was granted to a non-participant: {heads:?}"
+    );
+
+    let (status, post) = h.say(&a, &chat_id, "Private line.").await;
+    assert_eq!(status, axum::http::StatusCode::CREATED, "{post}");
+
+    let event = participant.find_op(Op::Event).await;
+    assert_eq!(event.t.as_deref(), Some("post.created"), "{event:?}");
+
+    // Nothing reaches the outsider. Checked by asking for a frame and expecting the wait to
+    // come back empty rather than by trusting the subscription filter.
+    assert!(
+        stranger.try_next().await.is_none(),
+        "a non-participant received a chat event"
+    );
+}
+
+#[tokio::test]
+async fn ready_reports_the_accounts_chats() {
+    // Without this a client must call REST before it can subscribe to its own direct
+    // messages, on every reconnect.
+    let h = harness_or_skip!();
+    let server = h.serve().await;
+    let a = h.actor("gra").await;
+    let b = h.actor("grb").await;
+
+    let (_, chat) = h
+        .post(
+            "/v1/chats",
+            &a.access,
+            serde_json::json!({ "participant_ids": [b.account_id] }),
+        )
+        .await;
+    let chat_id = chat["id"].as_str().expect("id").to_owned();
+
+    let (_, ready) = connect_and_auth(&server.base, &a.access, vec![]).await;
+    let chats: Vec<String> = ready.chats.iter().map(ToString::to_string).collect();
+    assert!(chats.contains(&chat_id), "{chats:?}");
+
+    // And the other participant's READY carries it too.
+    let (_, theirs) = connect_and_auth(&server.base, &b.access, vec![]).await;
+    assert!(theirs.chats.iter().any(|c| c.to_string() == chat_id));
+}
+
+#[tokio::test]
+async fn a_thread_stream_follows_its_parent_rooms_visibility() {
+    let h = harness_or_skip!();
+    let server = h.serve().await;
+    let owner = h.actor("gto").await;
+    let member = h.actor("gtm").await;
+    let space_id = h.space(&owner, "Gate Threads").await;
+    h.post(
+        &format!("/v1/spaces/{space_id}/join"),
+        &member.access,
+        serde_json::json!({}),
+    )
+    .await;
+    let room_id = h.room(&owner, &space_id, "general").await;
+    let (_, post) = h.say(&owner, &room_id, "root").await;
+    let post_id = post["id"].as_str().expect("id").to_owned();
+
+    let (status, thread) = h
+        .post(
+            &format!("/v1/posts/{post_id}/thread"),
+            &owner.access,
+            serde_json::json!({ "access": "members" }),
+        )
+        .await;
+    assert_eq!(status, axum::http::StatusCode::CREATED, "{thread}");
+    let thread_id = thread["id"].as_str().expect("id").to_owned();
+
+    // A member of the room who is not in the 'members' thread gets no stream for it.
+    let (_, ready) = connect_and_auth(
+        &server.base,
+        &member.access,
+        vec![channel_stream(&thread_id)],
+    )
+    .await;
+    let heads: Vec<String> = ready.heads.iter().map(|ack| ack.id.to_string()).collect();
+    assert!(
+        !heads.contains(&thread_id),
+        "a members-only thread stream leaked: {heads:?}"
+    );
+}

@@ -488,7 +488,8 @@ pub async fn put_channel_grant(
     access::require(acc.caps, Caps::GRANT_MANAGE)?;
 
     let (kind, subject_id, allow, deny) = parse_grant(&body)?;
-    check_subject(&state, acc.space_id, kind, subject_id).await?;
+    let space_id = acc.space()?;
+    check_subject(&state, space_id, kind, subject_id).await?;
 
     // §12.4's escalation rule applies here too: a grant is a capability grant. Without this,
     // GRANT_MANAGE alone would let its holder allow themselves anything in any room.
@@ -511,7 +512,7 @@ pub async fn put_channel_grant(
     role_store::record_audit(
         &mut *tx,
         role_store::NewAudit {
-            space_id: acc.space_id,
+            space_id,
             actor_id: caller.account_id,
             action: "grant.channel",
             target_kind: Some("channel"),

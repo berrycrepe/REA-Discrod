@@ -107,6 +107,20 @@ impl GateClient {
         }
     }
 
+    /// Returns a frame only if one is already waiting, after a short grace period.
+    ///
+    /// For asserting that something does **not** arrive. The grace period has to be long
+    /// enough that a real delivery would have landed — the event it is looking for travels
+    /// through a commit, the outbox and the bus — but short enough not to pad every run. A
+    /// false pass here is a silent non-disclosure failure, so it errs long.
+    pub async fn try_next(&mut self) -> Option<Frame> {
+        match tokio::time::timeout(Duration::from_millis(750), self.next()).await {
+            Ok(Ok(frame)) => Some(frame),
+            // A close or a drop is not a delivered frame, which is what this asks about.
+            Ok(Err(_)) | Err(_) => None,
+        }
+    }
+
     /// Reads until a frame with this op arrives, asserting nothing unexpected closes first.
     pub async fn expect_op(&mut self, op: Op) -> Frame {
         loop {

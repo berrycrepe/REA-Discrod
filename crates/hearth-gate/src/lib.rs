@@ -62,6 +62,15 @@ pub trait StreamAccess: Send + Sync + std::fmt::Debug {
         requested: &'a [StreamRef],
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<StreamRef>> + Send + 'a>>;
 
+    /// The account's chat channel ids, for `READY` (§12.5).
+    ///
+    /// Separate from [`Self::spaces_for`] because a chat has no space: neither list can be
+    /// derived from the other.
+    fn chats_for<'a>(
+        &'a self,
+        account_id: uuid::Uuid,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<uuid::Uuid>> + Send + 'a>>;
+
     /// Spaces the account belongs to, for `READY`.
     fn spaces_for<'a>(
         &'a self,
@@ -106,6 +115,10 @@ impl GateState {
         requested: &[StreamRef],
     ) -> Vec<StreamRef> {
         self.access.authorized_streams(account_id, requested).await
+    }
+
+    pub(crate) async fn chats_for(&self, account_id: uuid::Uuid) -> Vec<uuid::Uuid> {
+        self.access.chats_for(account_id).await
     }
 
     pub(crate) async fn spaces_for(&self, account_id: uuid::Uuid) -> Vec<uuid::Uuid> {

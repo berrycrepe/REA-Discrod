@@ -602,7 +602,7 @@ pub async fn delete_channel(
         outbox::append(
             &mut tx,
             StreamKind::Space,
-            access.space_id.into_uuid(),
+            access.space()?.into_uuid(),
             "channel.deleted",
             serde_json::json!({ "channel_id": channel_id }),
             now,
@@ -641,7 +641,33 @@ pub async fn create_post(
     let channel_id = ChannelId::from_uuid(id);
     let idem = idempotency_key(&headers)?;
     let access = access::channel_access(&state, channel_id, caller.account_id).await?;
-    access::require(access.caps, Caps::CH_POST)?;
+    // §12.5.1: posting in a thread is governed by CH_POST_THREAD on the parent room, not
+    // CH_POST, so a room can be announcement-only at the top level while discussion
+    // continues underneath it.
+    let needed = if access.channel.kind == "thread" {
+        Caps::CH_POST_THREAD
+    } else {
+        Caps::CH_POST
+    };
+    access::require(access.caps, needed)?;
+
+    // §12.5.2 rule 2: a 1:1 chat with a block in either direction is read-only for both
+    // sides. Checked here rather than in the resolver because a block is not a capability —
+    // it is not granted, not inherited, and produces its own error code (§10.2) so a client
+    // can say something truthful about why the composer is disabled.
+    //
+    // Rule 3: group chats are deliberately exempt. Enforcing a posting ban in a group would
+    // let one participant silence another for everyone else in it, so a group block is a
+    // client-side collapse and not a server-side refusal.
+    if access.channel.kind == "chat"
+        && hearth_store::channel::channel_members(&state.db, channel_id)
+            .await?
+            .len()
+            == 2
+        && hearth_store::block::chat_has_block(&state.db, channel_id).await?
+    {
+        return Err(ApiError::code(ErrorCode::Blocked));
+    }
 
     let text = validate::post_body(&body.body)?;
 
@@ -680,6 +706,24 @@ pub async fn create_post(
 
     match outcome {
         CreateOutcome::Created(post) => {
+            // §12.5.1, membership path 2: posting in a thread follows it. Inside the same
+            // transaction as the post, so a committed reply always leaves the author on the
+            // participation list — a client that saw its own message appear and then missed
+            // the notifications for the replies to it would be a bug nobody could reproduce.
+            //
+            // For a `'room'` thread this only routes notifications. For a `'members'` thread
+            // the author must already have been a member to get this far, so the insert is a
+            // no-op rather than a way in.
+            if access.channel.kind == "thread" {
+                hearth_store::channel::add_channel_member(
+                    &mut *tx,
+                    channel_id,
+                    caller.account_id,
+                    now,
+                )
+                .await?;
+            }
+
             // The transactional outbox: the post and its event commit together or not at all.
             outbox::append(
                 &mut tx,

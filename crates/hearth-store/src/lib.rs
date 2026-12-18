@@ -5,6 +5,7 @@
 
 #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used, clippy::panic))]
 
+pub mod block;
 pub mod channel;
 pub mod identity;
 pub mod outbox;
@@ -41,6 +42,13 @@ pub enum StoreError {
     /// into a 404, not a fault to be logged and hidden behind a 500.
     #[error("not found")]
     NotFound,
+    /// A concurrent writer won a race the caller must retry or report.
+    ///
+    /// Distinct from `Database`: a unique-constraint loss that the design *expects* (two
+    /// accounts opening the same 1:1 chat at once) is an ordinary outcome, not a fault to be
+    /// hidden behind a 500.
+    #[error("conflict")]
+    Conflict,
 }
 
 /// Pool configuration.

@@ -4,8 +4,16 @@ An independent chat and community application. Original branding, original data 
 original UI. Discord is referenced only as a source of *publicly documented* behavior and
 (pending) *publicly visible* behavior observed in a first-party test account.
 
-- **Status:** Draft 1 — recon framework + proposed design. **Not approved. No application code written.**
-- **Date:** 2026-12-06
+- **Status:** Draft 8 — recon framework + design, **approved at Draft 2 on 2026-12-17**.
+  Phases 0–5 of §15 are implemented; Phases 6–11 are not. Later drafts record what the
+  implementation forced; see the change log in §17.
+- **Date:** 2026-12-06, last revised 2026-12-18
+- **Observation status:** **128 pending-observation markers, none recorded.** (Spelled out
+  rather than quoted, because quoting the marker here would make this line match its own
+  grep.) No observation
+  session has been run. Four items were settled from first-party documentation instead
+  (§0.6 S6–S10) and are tagged `[DOC]`. Re-derive the count with the grep in §7.2 rather
+  than trusting this line.
 - **Target language/stack:** Rust (server), details in §9–§15
 
 ---
@@ -2111,6 +2119,21 @@ non-members' thread lists and its name absent from the parent timeline (negative
 block makes a 1:1 chat read-only in both directions and is indistinguishable from a privacy
 setting to the blocked account.
 
+**Status (Draft 8): met, with one criterion restated.** All four clauses are asserted in
+`crates/hearth-api/tests/chats.rs`, on response **bodies** rather than status codes. The
+restatement: "its name absent from the parent timeline" has **no surface to test** — a thread's
+name appears in a timeline only once a client renders a thread affordance under its root post,
+and no such payload exists before the web client in Phase 10. What is asserted instead is that
+a `'members'` thread is absent from `GET /v1/channels/{cid}/threads`, absent from the socket's
+`READY.heads`, and `not_found` on direct fetch, on history and on post. The timeline clause
+moves to Phase 10 rather than being claimed here.
+
+Two §12.5.1 membership paths are **not** implemented, and neither is deferred silently:
+mention-based addition (path 3) needs write-time mention extraction, which is Phase 6; and
+"added by a member with `CH_POST_THREAD`" is implemented as `POST
+/v1/channels/{cid}/members/{aid}` rather than as an implicit effect of mentioning someone. The
+other four paths — creator, poster auto-follow, explicit follow, leaving — are live and tested.
+
 ### Phase 6 — Marks, pins, read state, notifications (~1.5 weeks)
 
 Marks with the add/join split (§8.5). Pins. Cursors with max-merge. Write-time mention
@@ -2175,6 +2198,7 @@ Each is a real product, not a feature. The `channel` abstraction (§8.6 D2) and 
 bitset (§8.5) are the two places where that future growth was designed for, and they are the
 two places to look before adding any of it.
 | 7 | 2026-12-18 | Phase 4 (Roles and grants) implemented, and with it two answers. **§16 Q3 — Divergence 2 reverted**: `authz::resolve` now implements the documented union semantics (base-role grant → unioned role denies → unioned role allows → member grant), so an allow at the role tier beats a deny at the role tier. `GrantRule` lost its `rank` field in favour of a `GrantSubject` tier enum, because rank cannot express union semantics and leaving it would imply ordering mattered. Resolution is now order-independent, which `role_grant_order_does_not_change_the_answer` pins; the surprising case is pinned too, not hidden. **§16 Q9 — answered (b)**, taken without waiting because Phase 4 could not settle the grant schema around an open question and (b) is additive: a `shelf_grant` table resolved as a coarser tier beneath the channel's, with live inheritance and no sync state machine. Spec corrections the implementation forced: (a) Phase 4's done-criterion demanding a rank-ordered mute is **not achievable** under the documented semantics and is restated — what is asserted is that a channel-tier deny strips a space-tier grant, which is the configuration operators use; (b) two §12.6 criteria ("absent from search", "renders as unavailable when quoted") have **no surface to test** before Phases 7 and 6 and are moved there rather than claimed; (c) §12.4 gains the rule that role creation takes **no** rank check, since a new role is inserted at the bottom — creating at the top makes `ROLE_MANAGE` useless to everyone but the owner, and comparing a rank before the insert renumbers it; (d) the `ux_role_rank` note no longer credits Divergence 2 and records that migration 0004 makes it a deferrable constraint. Bugs this phase found in **earlier** phases: `channel_access` resolved capabilities but never gated on `CH_VIEW`, so any route needing no capability (the channel record, effective-caps) confirmed a hidden room's existence — now gated centrally, with `channel_admin_access` as the one documented exception for the grant editor (Divergence 1's stated mitigation); `GET /spaces/{id}/rooms` returned every room regardless of visibility, violating §12.6 rule 1 with a perfectly ordinary 200; and four room-management routes required `SPACE_EDIT` where the capability is `ROOM_MANAGE`, so `ROOM_MANAGE` granted nothing and `SPACE_EDIT` granted room control — invisible in Phase 2, where only owners, who hold everything, exercised those routes. 310 tests pass. |
+| 8 | 2026-12-18 | Phase 5 (Chats and threads) implemented. The one-table channel model paid off as designed: posting, `seq` pagination, idempotency, the outbox, live delivery and resume needed **no** new code for chats or threads — all the work was in access resolution, which `access::channel_access` now dispatches by kind into `room_access`, `chat_access` and `thread_access`. `ChannelAccess.space_id` became `Option<SpaceId>`, because a chat belongs to no space and pretending otherwise was the only way the owner could ever have reached one. **A gap in Phase 3 found and closed**: §10.3 specifies `READY` as carrying `chats[]`, and the Phase 3 implementation omitted it — a client therefore had to make a REST call before it could subscribe to its own direct messages, on *every* reconnect. `Ready.chats` is now populated through a new `StreamAccess::chats_for`, `#[serde(default)]` so a Phase 3 client still parses a Phase 5 `READY`. (`cursors[]`, also specified there, remains unimplemented until Phase 6.) **A gap in Phase 5's own first pass, found by auditing what the tests actually exercised rather than that they passed**: §12.5.1 path 2, "posting in a thread follows it", was never implemented, and a test comment of mine asserted it worked; it is now done inside the post's own transaction, and the test asserts `following` rather than asserting the comment. Spec corrections: (a) Phase 5's criterion "its name absent from the parent timeline" has **no surface to test** before the web client and moves to Phase 10, with three substitute assertions named; (b) two of the six §12.5.1 membership paths are declared unimplemented rather than claimed — mention-based addition needs Phase 6's mention extraction, and explicit addition is an endpoint rather than an implicit effect. Deliberate choices recorded in code: group chats are **not** deduped and a 1:1 cannot be grown into one (the `chat_key` digest covers the original pair, so the chat would become reachable as a "new" 1:1 while also being a group); a block does not dissolve a group chat, because enforcing it there would let one participant silence another for everyone; and opening a chat with an account that has blocked you returns exactly what an account id that never existed returns, asserted by comparing both responses field by field. Migration `0005` adds `ux_channel_root_post` (one thread per post) and a trigger refusing a thread parented by anything but a room — both verified against PostgreSQL 18.6 by trying to violate them, not assumed. 333 tests pass. |
 
 ---
 
@@ -2229,7 +2253,7 @@ Answers change the design, so they are worth settling before Phase 0.
 
 ## 17. Approval
 
-Draft 2 was approved on 2026-12-17. Phases 0–4 of §15 are implemented; Phases 5–11 are not.
+Draft 2 was approved on 2026-12-17. Phases 0–5 of §15 are implemented; Phases 6–11 are not.
 Later drafts record changes the implementation forced, not a re-opening of that approval — the
 reversal of Divergence 2 (Draft 6/7) and the answer to Q9 (Draft 7) are the two that change
 behaviour, and both are described in §12.3 and §16 so they can be reversed deliberately.
