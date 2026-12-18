@@ -55,6 +55,7 @@ pub async fn harness() -> Option<Harness> {
         vault_key_base64: None,
         gate_url: None,
         insecure_fast_hashing: true,
+        media_root: "/nonexistent-media-root".to_owned(),
     };
     let state = hearth_api::AppState::new(
         pool.clone(),
@@ -63,6 +64,7 @@ pub async fn harness() -> Option<Harness> {
         keys,
         vault.clone(),
         cfg.password_policy(),
+        Arc::new(hearth_media::blob::MemoryBlobStore::new()),
     );
     Some(Harness {
         app: hearth_api::router::build(state, &cfg, None),
@@ -107,6 +109,48 @@ impl Harness {
             serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null)
         };
         (status, json)
+    }
+
+    /// PUTs raw bytes, for the upload target, which takes a file rather than JSON.
+    pub async fn put_bytes(
+        &self,
+        path: &str,
+        content_type: Option<&str>,
+        bytes: Vec<u8>,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut builder = Request::builder().method("PUT").uri(path);
+        if let Some(ct) = content_type {
+            builder = builder.header("content-type", ct);
+        }
+        self.send(builder.body(Body::from(bytes)).expect("req"))
+            .await
+    }
+
+    /// GETs a response as bytes plus headers, for the delivery endpoint, whose body is a file
+    /// and whose headers are part of what is being asserted.
+    pub async fn get_raw(&self, path: &str) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+        let req = Request::builder()
+            .method("GET")
+            .uri(path)
+            .body(Body::empty())
+            .expect("req");
+        let res = self.app.clone().oneshot(req).await.expect("response");
+        let status = res.status();
+        let headers = res.headers().clone();
+        let bytes = res.into_body().collect().await.expect("body").to_bytes();
+        (status, headers, bytes.to_vec())
+    }
+
+    /// Forces an asset's scan state, so the `pending` window can be tested without a race.
+    pub async fn force_scan_state(&self, asset_id: &str, state: &str, detail: Option<&str>) {
+        let id: uuid::Uuid = asset_id.parse().expect("asset id");
+        sqlx::query("UPDATE asset SET scan_state = $2::scan_state, scan_detail = $3 WHERE id = $1")
+            .bind(id)
+            .bind(state)
+            .bind(detail)
+            .execute(&self.pool)
+            .await
+            .expect("force scan state");
     }
 
     pub async fn req(

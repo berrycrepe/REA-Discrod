@@ -5,6 +5,7 @@
 
 #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used, clippy::panic))]
 
+pub mod asset;
 pub mod block;
 pub mod channel;
 pub mod identity;

@@ -52,6 +52,7 @@ async fn harness() -> Option<Harness> {
         gate_url: None,
         // Real Argon2 parameters would make this suite take minutes.
         insecure_fast_hashing: true,
+        media_root: "/nonexistent-media-root".to_owned(),
     };
     let state = hearth_api::AppState::new(
         pool.clone(),
@@ -60,6 +61,7 @@ async fn harness() -> Option<Harness> {
         keys,
         vault.clone(),
         cfg.password_policy(),
+        Arc::new(hearth_media::blob::MemoryBlobStore::new()),
     );
     Some(Harness {
         app: hearth_api::router::build(state, &cfg, None),

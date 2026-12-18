@@ -849,15 +849,18 @@ dependencies = [
  "anyhow",
  "async-trait",
  "axum",
+ "base64",
  "chrono",
  "figment",
  "futures-util",
  "hearth-bus",
  "hearth-domain",
  "hearth-gate",
+ "hearth-media",
  "hearth-proto",
  "hearth-store",
  "hearth-testkit",
+ "hex",
  "http-body-util",
  "metrics",
  "metrics-exporter-prometheus",
@@ -940,7 +943,12 @@ version = "0.0.1"
 dependencies = [
  "hearth-domain",
  "hearth-proto",
+ "hex",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

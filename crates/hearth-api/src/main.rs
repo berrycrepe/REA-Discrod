@@ -44,7 +44,14 @@ async fn main() -> anyhow::Result<()> {
 
     let keys = Arc::new(load_signing_key(&cfg)?);
     let vault = Arc::new(load_vault_key(&cfg)?);
-    let state = AppState::new(db, bus, clock, keys, vault, cfg.password_policy());
+    // Created eagerly so a misconfigured media root fails at startup rather than on the
+    // first upload, when a user is waiting on it.
+    std::fs::create_dir_all(&cfg.media_root)
+        .with_context(|| format!("could not create media_root {}", cfg.media_root))?;
+    let blobs: std::sync::Arc<dyn hearth_media::blob::BlobStore> =
+        std::sync::Arc::new(hearth_media::blob::FsBlobStore::new(&cfg.media_root));
+
+    let state = AppState::new(db, bus, clock, keys, vault, cfg.password_policy(), blobs);
     let app = router::build(state, &cfg, metrics);
 
     let listener = tokio::net::TcpListener::bind(cfg.bind)

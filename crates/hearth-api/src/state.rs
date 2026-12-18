@@ -12,6 +12,7 @@ use hearth_domain::auth::password::Policy;
 use hearth_domain::auth::token::SigningKey;
 use hearth_domain::auth::vault::VaultKey;
 use hearth_domain::clock::Clock;
+use hearth_media::blob::BlobStore;
 use hearth_store::PgPool;
 
 #[derive(Clone)]
@@ -25,6 +26,11 @@ pub struct AppState {
     /// Encrypts TOTP secrets at rest.
     pub vault: Arc<VaultKey>,
     pub password_policy: Policy,
+    /// Where uploaded bytes live. RECON_SPEC.md §15 Phase 8.
+    ///
+    /// Held as a trait object so the filesystem backend a self-hosted deployment wants and an
+    /// object store a hosted one wants are the same shape to every handler.
+    pub blobs: Arc<dyn BlobStore>,
 }
 
 impl AppState {
@@ -36,6 +42,7 @@ impl AppState {
         keys: Arc<SigningKey>,
         vault: Arc<VaultKey>,
         password_policy: Policy,
+        blobs: Arc<dyn BlobStore>,
     ) -> Self {
         let started_at = clock.now();
         Self {
@@ -46,6 +53,7 @@ impl AppState {
             keys,
             vault,
             password_policy,
+            blobs,
         }
     }
 }

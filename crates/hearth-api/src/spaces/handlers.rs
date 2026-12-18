@@ -697,6 +697,13 @@ pub async fn create_post(
         access::require(access.caps, Caps::CH_MENTION_ROLE)?;
     }
 
+    // Phase 8. Checked before the transaction opens, so a caller without the capability is
+    // refused without having written anything.
+    let attachments = parse_attachments(&body)?;
+    if !attachments.is_empty() {
+        access::require(access.caps, Caps::CH_ATTACH)?;
+    }
+
     let now = state.clock.now();
     let post_id = PostId::new();
     let mut tx = state
@@ -737,6 +744,18 @@ pub async fn create_post(
                     now,
                 )
                 .await?;
+            }
+
+            // Phase 8: the attachment rows commit with the post. A post whose body refers
+            // to a file that is not there is a visible defect, and an attachment row
+            // pointing at a rolled-back post is an orphan — one transaction rules out both.
+            //
+            // `attach` copies type, size and dimensions from the asset row and requires the
+            // caller to be the uploader, so a client cannot attach someone else's asset or
+            // describe its own as something it is not.
+            if !attachments.is_empty() {
+                hearth_store::asset::attach(&mut tx, post.id, caller.account_id, &attachments)
+                    .await?;
             }
 
             // Write-time mention extraction (§15 Phase 6). Recorded in the same transaction
@@ -845,6 +864,7 @@ pub async fn list_posts(
     // §12.6 rule 5: a quoted post the reader may not see renders as unavailable rather than
     // being omitted or, worse, inlined.
     access::attach_reply_previews(&state, caller.account_id, &mut posts).await?;
+    access::attach_files(&state, &mut posts).await?;
     Ok(Json(PostPage {
         posts,
         next_before: page.next_before,
@@ -955,4 +975,44 @@ pub async fn delete_post(
     }
     tx.commit().await.map_err(hearth_store::StoreError::from)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Reads the attachment list off a create-post request.
+///
+/// Positional names rather than a list of objects, because the wire shape stays a flat JSON
+/// body that a form post can produce. A name longer than the list is not an error: the asset
+/// id is a serviceable fallback label, and refusing the post over a display name would be a
+/// worse outcome than an ugly one.
+fn parse_attachments(
+    body: &crate::spaces::dto::CreatePostRequest,
+) -> ApiResult<Vec<hearth_store::asset::NewAttachment>> {
+    const MAX_ATTACHMENTS: usize = 10;
+    if body.attachment_ids.len() > MAX_ATTACHMENTS {
+        return Err(ApiError::new(
+            hearth_domain::DomainError::new(hearth_domain::ErrorCode::ValidationFailed)
+                .with_detail("field", "attachment_ids")
+                .with_message("Too many files on one post."),
+        ));
+    }
+    let mut out = Vec::with_capacity(body.attachment_ids.len());
+    for (index, raw) in body.attachment_ids.iter().enumerate() {
+        let id: uuid::Uuid = raw.parse().map_err(|_| {
+            ApiError::new(
+                hearth_domain::DomainError::new(hearth_domain::ErrorCode::ValidationFailed)
+                    .with_detail("field", "attachment_ids")
+                    .with_message("That is not a valid asset id."),
+            )
+        })?;
+        let filename = body
+            .attachment_names
+            .get(index)
+            .filter(|n| !n.trim().is_empty() && n.chars().count() <= 200)
+            .cloned()
+            .unwrap_or_else(|| raw.clone());
+        out.push(hearth_store::asset::NewAttachment {
+            asset_id: hearth_domain::ids::AssetId::from_uuid(id),
+            filename,
+        });
+    }
+    Ok(out)
 }

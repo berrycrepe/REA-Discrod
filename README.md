@@ -7,8 +7,8 @@ Design and recon notes: [RECON_SPEC.md](RECON_SPEC.md). Read §8 (data model), �
 structural — several decisions there are deliberate departures from the obvious choice, and
 each records why.
 
-> **Status: Phases 0–7 of 11 complete.** Accounts, spaces, rooms, messages, direct messages,
-> threads, reactions, pins, read state, notifications and full-text search work over REST; a
+> **Status: Phases 0–8 of 11 complete.** Accounts, spaces, rooms, messages, direct messages,
+> threads, reactions, pins, read state, notifications, full-text search and file uploads work over REST; a
 > WebSocket gateway delivers them live with resume-after-disconnect; and roles, ranks,
 > per-channel and per-shelf grants, blocking, an audit log and an explainable permission
 > resolver are in place. Invites and uploads are not implemented, and notification **delivery**
@@ -543,11 +543,69 @@ identical to an index 0001 already created, and the comment justifying it was wr
 that index covered. Found while checking whether this phase's own indexes already existed —
 one of them did.
 
+### Phase 8 — Media
+
+| New function | What you can now do |
+|---|---|
+| `POST /v1/uploads` | Reserve an asset id and get a short-lived signed upload target |
+| `PUT /v1/uploads/:grant` | Send the bytes. Authorized by the grant, not by a session |
+| `GET /v1/assets/:id` | An asset's type, size, digest, dimensions and scan state |
+| `GET /v1/assets/:id/bytes?sig=` | The file itself, via a 15-minute signed URL |
+| `attachment_ids` on a post | Attach up to 10 of your own uploads to a message |
+
+**The bytes decide what a file is.** Neither the `Content-Type` header nor the filename is
+evidence — both are attacker-supplied on every upload. The server reads magic bytes and stores
+the type it found; a declared type that disagrees is a **rejection**, not a silent correction,
+because a client that thinks it uploaded a PNG shouldn't find something else under its name.
+There is no filename parameter on the accept path at all, so a future caller can't pass one for
+it to consider.
+
+**Nothing decodes an untrusted image.** Dimensions are read out of header fields — PNG's IHDR,
+GIF's little-endian pair, WebP's three sub-formats, and a bounded walk of JPEG's marker chain.
+Image decoders are among the most reliably memory-unsafe code in common use, and the server has
+no reason to run one. That's why there's no `image` dependency, and why the tests throw
+truncated and self-referential headers at the readers rather than only well-formed files.
+
+**`scan_state` is a real gate, and it is not a virus scanner.** Calling an asset `clean` means
+it passed the checks that exist: the stored bytes still match the digest recorded for them, and
+the type still matches the bytes. Nothing looks for malicious content, and dressing that up in
+a field named `scan_state` would be worse than the gap. An attachment whose asset is `pending`
+or `rejected` is **absent** from a post rather than present-and-marked — a placeholder would
+tell a reader that a file exists and is being checked, which is information about content that
+may yet be refused.
+
+**"Presigned" is a typed token, not a new secret.** An upload or delivery grant is a signed
+statement that one account may do one operation on one asset until a deadline — exactly what a
+presigned S3 URL is, with our signature instead of the provider's. It reuses Phase 1's typed-JWT
+discipline, so a media grant carries no `sid` and **cannot authorize an API request**, and a
+session token cannot sign a download. Both directions are tested. The asset id is checked
+*inside* verification rather than by each call site afterwards, because a grant for asset A
+presented on a request for asset B is the whole attack.
+
+**A signed URL is re-checked when it is used.** Access can be revoked during a 15-minute
+window, and a URL that outlives the access it was issued under is the hole signed URLs get
+blamed for. Delivery re-resolves the asset's reachability and its scan state on every request.
+
+**An upload you haven't attached is private to you.** Otherwise uploading would be a way to host
+arbitrary bytes for anyone holding the id. Once attached, it becomes readable to whoever can
+view a channel it appears in — and invisible again to everyone else.
+
+Delivery sets `nosniff`, `Content-Disposition: attachment` for everything but images,
+`Cache-Control: private` so a shared cache can't serve one account's bytes to another, and a
+`default-src 'none'; sandbox` policy. Text is deliberately **not** inline-safe: a browser that
+sniffs it as HTML executes it.
+
+Two ordering choices worth knowing: the blob is written **before** the row, because the reverse
+leaves a row claiming bytes that don't exist — a confident 404 for something the database calls
+clean — while this order can only leave unreferenced garbage. And attachment rows commit **in
+the post's own transaction**, so a post can't mention a file that isn't there and an attachment
+can't point at a rolled-back post.
+
 ### Not implemented yet
 
 | Phase | What is missing |
 |---|---|
-| 8 | Invites, moderation tooling, rate limits |
+
 | 9–11 | Uploads, the web client, hardening |
 
 Also outstanding: the observation session of §7.6 — **128 observations still pending, none

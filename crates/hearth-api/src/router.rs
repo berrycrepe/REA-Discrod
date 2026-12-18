@@ -70,6 +70,7 @@ pub fn build(state: AppState, cfg: &Config, metrics: Option<PrometheusHandle>) -
         .merge(crate::chats::routes())
         .merge(crate::activity::routes())
         .merge(crate::search::routes())
+        .merge(crate::media::routes())
         .merge(gate);
 
     Router::new()
@@ -163,12 +164,14 @@ mod tests {
             Arc::new(hearth_domain::auth::token::SigningKey::generate().expect("keygen")),
             Arc::new(hearth_domain::auth::vault::VaultKey::generate()),
             hearth_domain::auth::password::Policy::INSECURE_FOR_TESTS,
+            Arc::new(hearth_media::blob::MemoryBlobStore::new()),
         );
         let cfg = Config {
             bind: ([127, 0, 0, 1], 0).into(),
             database_url: "postgres://127.0.0.1:1/none".to_owned(),
             database_max_connections: 1,
             migrate_on_start: false,
+            media_root: "/unused-in-tests".to_owned(),
             request_timeout_ms: 5_000,
             max_concurrency: 16,
             log_filter: "off".to_owned(),

@@ -58,6 +58,7 @@ ed25519-dalek = { version = "2.1.1", features = ["pkcs8", "pem", "rand_core"] }
 # relying on a transitive re-export chain for a type in our own signatures is fragile.
 pkcs8 = { version = "0.10.2", features = ["pem"] }
 base32 = "0.5.1"
+base64 = "0.22.1"
 hex = "0.4.3"
 
 # --- observability ---
@@ -78,6 +79,7 @@ hearth-proto = { path = "crates/hearth-proto" }
 hearth-store = { path = "crates/hearth-store" }
 hearth-gate = { path = "crates/hearth-gate" }
 hearth-bus = { path = "crates/hearth-bus" }
+hearth-media = { path = "crates/hearth-media" }
 hearth-testkit = { path = "crates/hearth-testkit" }
 
 [workspace.lints.rust]

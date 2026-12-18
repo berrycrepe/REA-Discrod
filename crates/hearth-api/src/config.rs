@@ -67,6 +67,18 @@ pub struct Config {
     /// stray environment variable.
     #[serde(default)]
     pub insecure_fast_hashing: bool,
+
+    /// Directory holding uploaded bytes. RECON_SPEC.md §15 Phase 8.
+    ///
+    /// Must not sit inside a directory the server also serves as static files; nothing here
+    /// can check that, so it is stated rather than assumed. An object-store backend replaces
+    /// this setting rather than extending it.
+    #[serde(default = "default_media_root")]
+    pub media_root: String,
+}
+
+fn default_media_root() -> String {
+    "./data/media".to_owned()
 }
 
 impl Config {
@@ -189,6 +201,7 @@ mod tests {
             vault_key_base64: None,
             gate_url: None,
             insecure_fast_hashing: fast,
+            media_root: "./data/media".to_owned(),
         };
         use hearth_domain::auth::password::Policy;
         assert_eq!(

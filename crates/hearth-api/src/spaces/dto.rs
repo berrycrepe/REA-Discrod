@@ -105,6 +105,13 @@ pub struct CreatePostRequest {
     pub reply_to_id: Option<PostId>,
     /// Whether a reply notifies the author being replied to. Defaults to true.
     pub reply_pings: Option<bool>,
+    /// Assets to attach, in the order given. Each must have been uploaded by this account.
+    #[serde(default)]
+    pub attachment_ids: Vec<String>,
+    /// Display names for the attachments, positionally. Shorter than `attachment_ids` is
+    /// fine; missing names fall back to the asset id.
+    #[serde(default)]
+    pub attachment_names: Vec<String>,
 }
 
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
@@ -130,6 +137,13 @@ pub struct PostResponse {
     /// The quoted post, rendered. `None` when this post quotes nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reply_preview: Option<ReplyPreview>,
+    /// Files on this post, **clean assets only**. RECON_SPEC.md §15 Phase 8.
+    ///
+    /// An attachment whose asset is `pending` or `rejected` is absent from this list rather
+    /// than present-and-marked: a placeholder would tell a reader that a file exists and is
+    /// being checked, which is information about content that may yet be refused.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<crate::media::dto::AttachmentResponse>,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub edited_at: Option<chrono::DateTime<chrono::Utc>>,
     pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -201,6 +215,10 @@ impl From<hearth_store::post::PostRow> for PostResponse {
             // seeing `reply_to_id` with no preview knows to fetch it, which is the honest
             // state rather than a silently empty quote.
             reply_preview: None,
+            // Same reasoning as `reply_preview`: the gate on an attachment is a database
+            // read, and an empty list here means "not loaded", which only a handler that
+            // has run `attach_files` can turn into the truth.
+            attachments: Vec::new(),
             created_at: p.created_at,
             edited_at: p.edited_at,
             deleted_at: p.deleted_at,

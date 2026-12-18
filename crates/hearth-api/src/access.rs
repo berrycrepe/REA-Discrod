@@ -654,3 +654,49 @@ pub async fn searchable_channels(
 
     Ok(out)
 }
+
+/// Fills in each post's attachments. RECON_SPEC.md §15 Phase 8.
+///
+/// One query for the whole page, and the `scan_state = 'clean'` gate lives inside it — see
+/// `store::asset::attachments_for_posts`. An attachment whose asset is pending or rejected
+/// simply is not in the result, so there is no filtering for a caller to forget.
+///
+/// Attachment visibility needs no separate capability check: the posts in `posts` have
+/// already been authorized by whatever fetched them, and an attachment is reachable only
+/// through its post.
+pub async fn attach_files(
+    state: &AppState,
+    posts: &mut [crate::spaces::dto::PostResponse],
+) -> ApiResult<()> {
+    if posts.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<PostId> = posts.iter().map(|p| p.id).collect();
+    let rows = hearth_store::asset::attachments_for_posts(&state.db, &ids).await?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+
+    let mut by_post: std::collections::HashMap<PostId, Vec<_>> = std::collections::HashMap::new();
+    for row in rows {
+        by_post
+            .entry(row.post_id)
+            .or_default()
+            .push(crate::media::dto::AttachmentResponse {
+                id: row.id.to_string(),
+                asset_id: row.asset_id.to_string(),
+                filename: row.filename,
+                content_type: row.content_type,
+                byte_size: row.byte_size,
+                width: row.width,
+                height: row.height,
+                position: row.position,
+            });
+    }
+    for post in posts.iter_mut() {
+        if let Some(found) = by_post.remove(&post.id) {
+            post.attachments = found;
+        }
+    }
+    Ok(())
+}

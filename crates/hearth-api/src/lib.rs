@@ -13,6 +13,7 @@ pub mod config;
 pub mod error;
 pub mod gate_access;
 pub mod health;
+pub mod media;
 pub mod observability;
 pub mod roles;
 pub mod router;

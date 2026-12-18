@@ -13,6 +13,9 @@ path = "src/main.rs"
 [dependencies]
 hearth-domain = { workspace = true }
 hearth-proto = { workspace = true }
+base64 = { workspace = true }
+hex = { workspace = true }
+hearth-media = { workspace = true }
 hearth-store = { workspace = true }
 hearth-gate = { workspace = true }
 hearth-bus = { workspace = true }

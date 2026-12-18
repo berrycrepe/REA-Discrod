@@ -10,6 +10,14 @@ publish.workspace = true
 hearth-domain = { workspace = true }
 hearth-proto = { workspace = true }
 tracing = { workspace = true }
+tokio = { workspace = true, features = ["fs", "io-util"] }
+sha2 = { workspace = true }
+hex = { workspace = true }
+uuid = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["fs", "io-util", "rt", "macros"] }
 
 [lints]
 workspace = true

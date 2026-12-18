@@ -63,6 +63,10 @@ pub struct AccessClaims {
 pub const TYP_ACCESS: &str = "access";
 /// `typ` value for an MFA challenge.
 pub const TYP_MFA_CHALLENGE: &str = "mfa";
+/// `typ` value for a grant to upload bytes for one reserved asset.
+pub const TYP_MEDIA_UPLOAD: &str = "media.upload";
+/// `typ` value for a grant to fetch one asset's bytes.
+pub const TYP_MEDIA_FETCH: &str = "media.fetch";
 
 fn typ_access() -> String {
     TYP_ACCESS.to_owned()
@@ -110,6 +114,47 @@ impl AccessClaims {
             exp: (now + ACCESS_TTL).timestamp(),
             cv: caps_version,
             typ: TYP_ACCESS.to_owned(),
+        }
+    }
+}
+
+/// A grant to do one thing to one asset, for a short time. RECON_SPEC.md §15 Phase 8.
+///
+/// This is how "presigned" is implemented. A presigned S3 URL is a signed statement that the
+/// bearer may do one operation on one key until a deadline, and that is exactly what this is —
+/// the signature is ours rather than the storage provider's, which is what lets a filesystem
+/// backend offer the same shape as an object store.
+///
+/// It is a **separate token type** rather than a scope on an access token, for the reason
+/// Phase 1 established: a media grant has no `sid`, so it cannot deserialize as access claims
+/// and therefore cannot authorize an API request however it is presented. That property is
+/// asserted in both directions in this module's tests.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct MediaClaims {
+    /// The account the grant was issued to. Carried so a leaked URL is attributable, and so a
+    /// future revocation check has something to match on.
+    pub sub: AccountId,
+    /// The asset this grant is good for, and no other.
+    pub aid: uuid::Uuid,
+    pub exp: i64,
+    pub iat: i64,
+    pub typ: String,
+}
+
+/// Which operation a media grant authorizes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaOp {
+    /// Write the bytes of a reserved, still-empty asset.
+    Upload,
+    /// Read an asset's bytes.
+    Fetch,
+}
+
+impl MediaOp {
+    const fn typ(self) -> &'static str {
+        match self {
+            Self::Upload => TYP_MEDIA_UPLOAD,
+            Self::Fetch => TYP_MEDIA_FETCH,
         }
     }
 }
@@ -196,6 +241,31 @@ impl SigningKey {
     ) -> Result<String, TokenError> {
         self.sign(&AccessClaims::new(sub, sid, caps_version, clock.now()))
     }
+
+    /// Issues a short-lived grant over one asset.
+    ///
+    /// `ttl` is the caller's to choose because the two operations want different ones: an
+    /// upload grant should outlive a slow connection on a large file, while a fetch grant
+    /// ends up in an `<img src>` and in whatever caches sit in front of it.
+    pub fn issue_media_grant<C: Clock>(
+        &self,
+        clock: &C,
+        sub: AccountId,
+        asset_id: uuid::Uuid,
+        op: MediaOp,
+        ttl: chrono::Duration,
+    ) -> Result<String, TokenError> {
+        let now = clock.now();
+        let claims = MediaClaims {
+            sub,
+            aid: asset_id,
+            iat: now.timestamp(),
+            exp: (now + ttl).timestamp(),
+            typ: op.typ().to_owned(),
+        };
+        jsonwebtoken::encode(&Header::new(Algorithm::EdDSA), &claims, &self.encoding)
+            .map_err(|_| TokenError::SignFailed)
+    }
 }
 
 /// The verifying half. Safe to distribute.
@@ -274,6 +344,43 @@ impl VerifyingKey {
             return Err(TokenError::Invalid);
         }
         if data.claims.typ != TYP_MFA_CHALLENGE {
+            return Err(TokenError::WrongType);
+        }
+        Ok(data.claims)
+    }
+
+    /// Verifies a media grant, and that it is for `op` and for `asset_id`.
+    ///
+    /// The asset id is checked **here** rather than by the caller comparing fields afterwards.
+    /// A signed grant for asset A presented on a request for asset B is the whole attack, and
+    /// leaving that comparison to each call site means every new endpoint is a chance to omit
+    /// it.
+    pub fn verify_media_grant<C: Clock>(
+        &self,
+        token: &str,
+        clock: &C,
+        op: MediaOp,
+        asset_id: uuid::Uuid,
+    ) -> Result<MediaClaims, TokenError> {
+        let mut validation = Validation::new(Algorithm::EdDSA);
+        validation.leeway = u64::try_from(LEEWAY.num_seconds()).unwrap_or(0);
+        validation.required_spec_claims = ["exp", "sub"].into_iter().map(String::from).collect();
+        validation.validate_exp = false;
+
+        let data = jsonwebtoken::decode::<MediaClaims>(token, &self.decoding, &validation)
+            .map_err(|_| TokenError::Invalid)?;
+        let now = clock.now().timestamp();
+        let leeway = LEEWAY.num_seconds();
+        if data.claims.exp + leeway < now {
+            return Err(TokenError::Expired);
+        }
+        if data.claims.iat - leeway > now {
+            return Err(TokenError::Invalid);
+        }
+        if data.claims.typ != op.typ() {
+            return Err(TokenError::WrongType);
+        }
+        if data.claims.aid != asset_id {
             return Err(TokenError::WrongType);
         }
         Ok(data.claims)
@@ -593,5 +700,98 @@ mod tests {
         fn now(&self) -> Timestamp {
             *self.0.lock().unwrap_or_else(|e| e.into_inner())
         }
+    }
+
+    #[test]
+    fn a_media_grant_is_good_for_one_asset_and_one_operation() {
+        let (sk, sub, _) = fixture();
+        let vk = sk.verifying_key().expect("pub");
+        let clock = hearth_testkit_clock();
+        let asset = uuid::Uuid::now_v7();
+        let other = uuid::Uuid::now_v7();
+        let token = sk
+            .issue_media_grant(
+                &clock,
+                sub,
+                asset,
+                MediaOp::Fetch,
+                chrono::Duration::minutes(5),
+            )
+            .expect("issue");
+
+        assert_eq!(
+            vk.verify_media_grant(&token, &clock, MediaOp::Fetch, asset)
+                .expect("verify")
+                .aid,
+            asset
+        );
+        // A different asset: the id is checked inside verify, so no call site can omit it.
+        assert_eq!(
+            vk.verify_media_grant(&token, &clock, MediaOp::Fetch, other)
+                .expect_err("other asset"),
+            TokenError::WrongType
+        );
+        // A fetch grant does not authorize an upload.
+        assert_eq!(
+            vk.verify_media_grant(&token, &clock, MediaOp::Upload, asset)
+                .expect_err("wrong op"),
+            TokenError::WrongType
+        );
+    }
+
+    #[test]
+    fn a_media_grant_cannot_authorize_an_api_request() {
+        // The property the separate token type exists for. A media grant carries no `sid`, so
+        // it cannot even deserialize as access claims, let alone pass as one.
+        let (sk, sub, _) = fixture();
+        let vk = sk.verifying_key().expect("pub");
+        let clock = hearth_testkit_clock();
+        let token = sk
+            .issue_media_grant(
+                &clock,
+                sub,
+                uuid::Uuid::now_v7(),
+                MediaOp::Fetch,
+                chrono::Duration::minutes(5),
+            )
+            .expect("issue");
+        assert!(vk.verify(&token, &clock).is_err());
+        assert!(vk.verify_challenge(&token, &clock).is_err());
+    }
+
+    #[test]
+    fn an_access_token_is_not_a_media_grant() {
+        // And the other direction: a real session token presented as a delivery signature.
+        let (sk, sub, sid) = fixture();
+        let vk = sk.verifying_key().expect("pub");
+        let clock = hearth_testkit_clock();
+        let asset = uuid::Uuid::now_v7();
+        let access = sk.issue(&clock, sub, sid, 1).expect("issue");
+        assert!(vk
+            .verify_media_grant(&access, &clock, MediaOp::Fetch, asset)
+            .is_err());
+    }
+
+    #[test]
+    fn a_media_grant_expires() {
+        let (sk, sub, _) = fixture();
+        let vk = sk.verifying_key().expect("pub");
+        let clock = hearth_testkit_clock();
+        let asset = uuid::Uuid::now_v7();
+        let token = sk
+            .issue_media_grant(
+                &clock,
+                sub,
+                asset,
+                MediaOp::Upload,
+                chrono::Duration::minutes(5),
+            )
+            .expect("issue");
+        clock.advance(chrono::Duration::minutes(10));
+        assert_eq!(
+            vk.verify_media_grant(&token, &clock, MediaOp::Upload, asset)
+                .expect_err("expired"),
+            TokenError::Expired
+        );
     }
 }
