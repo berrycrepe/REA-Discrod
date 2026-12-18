@@ -75,6 +75,15 @@ pub struct Config {
     /// this setting rather than extending it.
     #[serde(default = "default_media_root")]
     pub media_root: String,
+
+    /// Run the background jobs inside this process. RECON_SPEC.md §9.3.
+    ///
+    /// Default **on**, because with the in-process bus this is the only place the jobs can
+    /// run and reach the gateway's subscribers. Turn it off when running
+    /// `hearth-worker` as its own process against a shared bus — leaving both on is not
+    /// unsafe (every job is idempotent and safe under concurrency) but it doubles the work.
+    #[serde(default = "default_true")]
+    pub worker_in_process: bool,
 }
 
 fn default_media_root() -> String {
@@ -202,6 +211,7 @@ mod tests {
             gate_url: None,
             insecure_fast_hashing: fast,
             media_root: "./data/media".to_owned(),
+            worker_in_process: false,
         };
         use hearth_domain::auth::password::Policy;
         assert_eq!(

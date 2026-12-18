@@ -17,6 +17,7 @@ base64 = { workspace = true }
 hex = { workspace = true }
 hearth-media = { workspace = true }
 hearth-store = { workspace = true }
+hearth-worker = { workspace = true }
 hearth-gate = { workspace = true }
 hearth-bus = { workspace = true }
 axum = { workspace = true }

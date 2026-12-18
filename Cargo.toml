@@ -79,7 +79,9 @@ hearth-proto = { path = "crates/hearth-proto" }
 hearth-store = { path = "crates/hearth-store" }
 hearth-gate = { path = "crates/hearth-gate" }
 hearth-bus = { path = "crates/hearth-bus" }
+hearth-api = { path = "crates/hearth-api" }
 hearth-media = { path = "crates/hearth-media" }
+hearth-worker = { path = "crates/hearth-worker" }
 hearth-testkit = { path = "crates/hearth-testkit" }
 
 [workspace.lints.rust]

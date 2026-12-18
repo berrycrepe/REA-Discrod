@@ -51,7 +51,52 @@ async fn main() -> anyhow::Result<()> {
     let blobs: std::sync::Arc<dyn hearth_media::blob::BlobStore> =
         std::sync::Arc::new(hearth_media::blob::FsBlobStore::new(&cfg.media_root));
 
-    let state = AppState::new(db, bus, clock, keys, vault, cfg.password_policy(), blobs);
+    let state = AppState::new(
+        db.clone(),
+        Arc::clone(&bus) as Arc<dyn hearth_bus::Bus>,
+        Arc::clone(&clock) as Arc<dyn hearth_domain::clock::Clock>,
+        keys,
+        vault,
+        cfg.password_policy(),
+        Arc::clone(&blobs),
+    );
+
+    // RECON_SPEC.md §9.3. Run in this process, not beside it, because the default bus is
+    // in-process: a worker elsewhere would mark events published and deliver them to nobody,
+    // since the gateway holding the subscribers is here. `hearth-worker`'s own binary exists
+    // for the shared-bus case and refuses to start without one.
+    //
+    // This is also what makes the gateway complete. 25 event kinds are appended to the event
+    // log; before this job existed, exactly one of them was ever published.
+    let worker = if cfg.worker_in_process {
+        let ctx = hearth_worker::JobContext {
+            db,
+            bus: Arc::clone(&bus) as Arc<dyn hearth_bus::Bus>,
+            clock: Arc::clone(&clock) as Arc<dyn hearth_domain::clock::Clock>,
+            blobs,
+            deliverer: Arc::new(hearth_worker::delivery::RecordingDeliverer::new()),
+        };
+        let mut runtime = hearth_worker::Runtime::new(ctx);
+        for job in hearth_worker::jobs::all() {
+            runtime = runtime.with(job);
+        }
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let handle = tokio::spawn(async move {
+            runtime
+                .run_until(async move {
+                    let _ = stopped.await;
+                })
+                .await;
+        });
+        tracing::info!("background jobs running in-process");
+        Some((stop, handle))
+    } else {
+        tracing::warn!(
+            "background jobs are disabled in this process; events will not be published              unless hearth-worker is running against a shared bus"
+        );
+        None
+    };
+
     let app = router::build(state, &cfg, metrics);
 
     let listener = tokio::net::TcpListener::bind(cfg.bind)
@@ -64,6 +109,19 @@ async fn main() -> anyhow::Result<()> {
         .with_graceful_shutdown(shutdown_signal())
         .await
         .context("serve")?;
+
+    // Stopped after the server, not before: a request in flight during graceful shutdown can
+    // still append an event, and the publisher is what gets it onto the bus.
+    if let Some((stop, handle)) = worker {
+        let _ = stop.send(());
+        // Bounded, because shutdown must terminate. A job interrupted mid-pass loses nothing
+        // — the watermark only advances on confirmed publishes and the notification claim is
+        // committed before delivery, so the next start picks up exactly where this left off.
+        match tokio::time::timeout(std::time::Duration::from_secs(5), handle).await {
+            Ok(_) => tracing::info!("background jobs stopped"),
+            Err(_) => tracing::warn!("background jobs did not stop in time; exiting anyway"),
+        }
+    }
 
     tracing::info!("shutdown complete");
     Ok(())

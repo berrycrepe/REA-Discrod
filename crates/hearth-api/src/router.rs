@@ -172,6 +172,7 @@ mod tests {
             database_max_connections: 1,
             migrate_on_start: false,
             media_root: "/unused-in-tests".to_owned(),
+            worker_in_process: false,
             request_timeout_ms: 5_000,
             max_concurrency: 16,
             log_filter: "off".to_owned(),

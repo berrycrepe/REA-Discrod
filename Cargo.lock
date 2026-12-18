@@ -860,6 +860,7 @@ dependencies = [
  "hearth-proto",
  "hearth-store",
  "hearth-testkit",
+ "hearth-worker",
  "hex",
  "http-body-util",
  "metrics",
@@ -991,9 +992,24 @@ dependencies = [
 name = "hearth-worker"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "hearth-bus",
  "hearth-domain",
+ "hearth-media",
  "hearth-proto",
+ "hearth-store",
+ "hearth-testkit",
+ "metrics",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "thiserror 2.0.21",
+ "tokio",
  "tracing",
+ "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]

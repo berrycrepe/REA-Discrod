@@ -53,6 +53,7 @@ async fn harness() -> Option<Harness> {
         // Real Argon2 parameters would make this suite take minutes.
         insecure_fast_hashing: true,
         media_root: "/nonexistent-media-root".to_owned(),
+        worker_in_process: false,
     };
     let state = hearth_api::AppState::new(
         pool.clone(),

@@ -7,15 +7,18 @@ Design and recon notes: [RECON_SPEC.md](RECON_SPEC.md). Read §8 (data model), �
 structural — several decisions there are deliberate departures from the obvious choice, and
 each records why.
 
-> **Status: Phases 0–8 of 11 complete.** Accounts, spaces, rooms, messages, direct messages,
-> threads, reactions, pins, read state, notifications, full-text search and file uploads work over REST; a
-> WebSocket gateway delivers them live with resume-after-disconnect; and roles, ranks,
-> per-channel and per-shelf grants, blocking, an audit log and an explainable permission
-> resolver are in place. Invites and uploads are not implemented, and notification **delivery**
-> has a queue but no worker yet — jobs are enqueued and nothing drains them. Gateway sessions
-> are held **in process**, so resume works within one server and not across a restart or a
-> second instance. See [What each phase added](#what-each-phase-added) below, and §15 of the
-> spec for the full plan.
+> **Status: Phases 0–8 of 11 complete, plus the background worker.** Accounts, spaces, rooms,
+> messages, direct messages, threads, reactions, pins, read state, notifications, full-text
+> search and file uploads work over REST; a WebSocket gateway delivers them live with
+> resume-after-disconnect; and roles, ranks, per-channel and per-shelf grants, blocking, an
+> audit log and an explainable permission resolver are in place. **Invites are not
+> implemented.** Notifications are now drained by a worker, but there is **no transport** for
+> them to go to — no email, no push — so delivery records what it would have sent and sends
+> nothing; no phase of §15 specifies one. Gateway sessions are held **in process**, so resume
+> works within one server and not across a restart or a second instance, and the in-process bus
+> means you must run exactly **one** API instance. See
+> [What each phase added](#what-each-phase-added) below, and §15 of the spec for the full
+> plan.
 
 ## Requirements
 
@@ -651,7 +654,7 @@ grep -c '\[OBS\] PENDING' RECON_SPEC.md
 | `hearth-bus` | Event fan-out. In-process by default; Redis behind `redis-bus`. |
 | `hearth-api` | REST server. Config, observability, health, error envelope, auth routes, space/room/post routes, and the `access` bridge to the resolver. |
 | `hearth-gate` | WebSocket gateway. **Phase 3.** |
-| `hearth-worker` | Background jobs. **Phase 6+.** |
+| `hearth-worker` | Background jobs: event publishing, notification drain, asset scanning. Library plus a binary. |
 | `hearth-media` | Uploads and delivery. **Phase 8.** |
 | `hearth-testkit` | Fixtures and doubles, shared across crates. |
 
@@ -659,3 +662,50 @@ grep -c '\[OBS\] PENDING' RECON_SPEC.md
 
 AGPL-3.0-or-later. Provisional — see spec §14 on branding, which is also provisional:
 "Hearth" has no trademark clearance behind it.
+
+### After Phase 8 — the background worker
+
+Phases 0–8 left three things enqueued and nothing consuming them. `hearth-worker` is the
+consumer: a library of jobs plus a binary, about 1,590 lines, 16 tests.
+
+| New function | What it does |
+|---|---|
+| `OutboxPublisher` | Publishes committed events from the durable log. **This is the one that mattered.** |
+| `NotificationDrain` | Claims from `notify_job`, delivers, defers on failure, drops after 8 attempts |
+| `AssetScanner` | Re-reads stranded `pending` assets from storage and settles them `clean` or `rejected` |
+| `Runtime` | Runs each job on its own task and interval, with idle/busy pacing and graceful shutdown |
+| `hearth-worker` binary | For running the jobs as a separate process against a shared bus |
+
+**The gap the publisher closes.** The API appends **25 event kinds** to the event log, and
+exactly one of them — `post.created` — was ever published to the bus. A connected client saw
+new messages instantly and learned about a reaction, a pin, a deletion, a role change or a new
+member only when it next reconnected and resumed. All 25 are now delivered live.
+
+**Why there are still two publish paths.** Posting keeps its inline publish, because it is the
+hot path and a chat message should not wait for a polling interval. Running both naively would
+deliver every post **twice**, so a successful inline publish advances the outbox watermark and
+the worker skips it. That advance is **conditional on being contiguous** (`published_seq =
+seq - 1`), which is the whole subtlety: publishes happen after commit and two concurrent posts
+in one channel can finish in either order, so an unconditional advance could mark an
+unpublished event delivered forever. An out-of-order inline publish therefore records nothing
+and leaves the stream to the worker — costing a duplicate, which at-least-once delivery already
+requires clients to tolerate, rather than a lost event, which it does not. Both guards have
+tests that were **confirmed to fail without them**.
+
+**No notification transport exists, and the code says so.** `RecordingDeliverer` logs ids —
+never message text, which belongs to the conversation and not to an operator's log — and
+reports that nothing was sent. It is not a stub for missing work; it is the correct behaviour
+for a deployment with no transport configured. The claim/deliver/defer protocol it exercises is
+real, so adding email or push later plugs into something that has been run rather than only
+designed.
+
+**The worker runs in the API process by default.** With the in-process bus a separate worker
+would publish into a void — the gateway holding the subscribers is in the API process — so it
+would mark events published and deliver them to nobody, with healthy-looking logs. The
+`hearth-worker` binary therefore **refuses to start** without a Redis URL and points you at the
+API binary instead.
+
+**Deliberately not built: destructive jobs.** Event-log partition retention (§8.6 D9) and
+orphaned-blob collection would both delete user data on a timer. They are the jobs most likely
+to be wrong in a way nobody notices until the data is gone, and neither is needed for anything
+to work.

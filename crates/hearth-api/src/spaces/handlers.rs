@@ -782,7 +782,12 @@ pub async fn create_post(
 
             // Publishing happens after the commit and may fail: the `event` row is the
             // durable record and a client that missed this recovers by resuming (§13).
-            if let Err(err) = state
+            //
+            // On success the outbox watermark is advanced, so the worker's publisher does not
+            // send this event a second time. Posting is the hot path and keeps its inline
+            // publish for that reason; every other event kind reaches clients through the
+            // worker, which is why it is the only kind with one.
+            match state
                 .bus
                 .publish(hearth_bus::Envelope {
                     stream: hearth_bus::Stream {
@@ -791,11 +796,33 @@ pub async fn create_post(
                     },
                     seq: post.seq,
                     kind: "post.created".to_owned(),
-                    payload: serde_json::json!({ "post_id": post.id, "seq": post.seq }),
+                    payload: serde_json::json!({
+                        "post_id": post.id,
+                        "seq": post.seq,
+                        "author_id": caller.account_id,
+                    }),
                 })
                 .await
             {
-                tracing::warn!(error = %err, "bus publish failed; clients will resync");
+                Ok(()) => {
+                    // Advanced only when contiguous; see `mark_published_inline`. A failure
+                    // here is not worth failing the request over — the worker would republish
+                    // the event, which at-least-once already permits.
+                    if let Err(err) = hearth_store::outbox::mark_published_inline(
+                        &state.db,
+                        hearth_store::outbox::StreamKind::Channel,
+                        channel_id.into_uuid(),
+                        post.seq,
+                        now,
+                    )
+                    .await
+                    {
+                        tracing::warn!(error = %err, "could not advance the outbox watermark");
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "bus publish failed; the worker will retry");
+                }
             }
 
             // Notification fan-out, deliberately after the commit: the author is waiting on

@@ -56,6 +56,7 @@ pub async fn harness() -> Option<Harness> {
         gate_url: None,
         insecure_fast_hashing: true,
         media_root: "/nonexistent-media-root".to_owned(),
+        worker_in_process: false,
     };
     let state = hearth_api::AppState::new(
         pool.clone(),
