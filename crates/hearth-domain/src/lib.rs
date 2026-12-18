@@ -19,6 +19,7 @@ pub mod clock;
 pub mod cursor;
 pub mod error;
 pub mod ids;
+pub mod invite;
 pub mod marks;
 pub mod mention;
 pub mod notify;

@@ -218,12 +218,31 @@ pub async fn join_space(
     let space = hearth_store::space::find_space(&state.db, id)
         .await?
         .ok_or_else(|| ApiError::code(ErrorCode::NotFound))?;
-    if space.gate != "open" {
-        return Err(ApiError::new(
-            DomainError::new(ErrorCode::GateUnsatisfied)
-                .with_detail("gate", space.gate.clone())
-                .with_message("This space needs an invite."),
-        ));
+    // `verified_email` is now enforceable rather than merely refused: Phase 2 turned every
+    // non-open gate away because nothing could satisfy either of them, and invites have since
+    // made `invite_only` satisfiable. Leaving this one refusing outright would mean two
+    // behaviours for one rule, since `accept_invite` checks the same gate properly.
+    match space.gate.as_str() {
+        "open" => {}
+        "verified_email" => {
+            let account = hearth_store::identity::find_account(&state.db, caller.account_id)
+                .await?
+                .ok_or_else(|| ApiError::code(ErrorCode::NotFound))?;
+            if !account.email_verified {
+                return Err(ApiError::new(
+                    DomainError::new(ErrorCode::GateUnsatisfied)
+                        .with_detail("gate", "verified_email")
+                        .with_message("Verify your email address before joining this space."),
+                ));
+            }
+        }
+        _ => {
+            return Err(ApiError::new(
+                DomainError::new(ErrorCode::GateUnsatisfied)
+                    .with_detail("gate", space.gate.clone())
+                    .with_message("This space needs an invite."),
+            ))
+        }
     }
 
     let now = state.clock.now();

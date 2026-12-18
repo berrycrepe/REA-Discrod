@@ -9,10 +9,9 @@ each records why.
 
 > **Status: Phases 0–8 of 11 complete, plus the background worker.** Accounts, spaces, rooms,
 > messages, direct messages, threads, reactions, pins, read state, notifications, full-text
-> search and file uploads work over REST; a WebSocket gateway delivers them live with
+> search, file uploads and invites work over REST; a WebSocket gateway delivers them live with
 > resume-after-disconnect; and roles, ranks, per-channel and per-shelf grants, blocking, an
-> audit log and an explainable permission resolver are in place. **Invites are not
-> implemented.** Notifications are now drained by a worker, but there is **no transport** for
+> audit log and an explainable permission resolver are in place. Notifications are now drained by a worker, but there is **no transport** for
 > them to go to — no email, no push — so delivery records what it would have sent and sends
 > nothing; no phase of §15 specifies one. Gateway sessions are held **in process**, so resume
 > works within one server and not across a restart or a second instance, and the in-process bus
@@ -709,3 +708,52 @@ API binary instead.
 orphaned-blob collection would both delete user data on a timer. They are the jobs most likely
 to be wrong in a way nobody notices until the data is gone, and neither is needed for anything
 to work.
+
+### After the worker — invites
+
+The last unimplemented piece of the REST surface. The `invite` table has existed since
+migration 0001 and the capability bits since §8.5, but **no phase of §15 ever claimed it**:
+Phase 2's notes said invites were "Phase 7", Phase 7 turned out to be search, and the hand-off
+was never picked up. Five endpoints, 32 tests.
+
+| New function | What you can now do |
+|---|---|
+| `POST /v1/spaces/:id/invites` | Mint a code, optionally pointing at a room, with a use limit and a lifetime |
+| `GET /v1/spaces/:id/invites` | List invites — **your own** with `INVITE_CREATE`, everyone's with `INVITE_MANAGE` |
+| `GET /v1/invites/:code` | Preview a space **without an account**, as an invite link must allow |
+| `POST /v1/invites/:code/accept` | Join, counting one use |
+| `DELETE /v1/invites/:code` | Revoke your own, or anyone's with `INVITE_MANAGE` |
+
+**`max_uses` is exact, not approximate.** Accepting takes a `SELECT ... FOR UPDATE` row lock on
+the invite before deciding whether there is room, so concurrent accepts of the last seat
+serialize. The test for it fires eight accounts at a two-use invite and asserts that exactly
+two get in and six are told it is used up — and it is **multi-threaded on purpose**, because
+the first version passed with the lock deliberately removed. `#[tokio::test]` is
+single-threaded, so the "concurrent" requests never actually overlapped and the test proved
+nothing.
+
+**Codes are built to be retyped.** Ten characters of Crockford base32 — digits and letters less
+`I`, `L`, `O` and `U` — drawn five bits at a time from the system CSPRNG, so every symbol is
+equally likely regardless of how the alphabet is later edited. On the way back in, case,
+spaces and hyphens are ignored and `I`/`L` fold to `1`, `O` to `0`. **`U` does not fold onto
+`V`**: it is excluded deliberately, so guessing what it meant would turn one mistyped
+character into a different *valid* code.
+
+**A malformed code is `not_found`, not a validation error.** The code is the only secret an
+invite has, so answering "that is not a well-formed code" would let someone narrow the search
+space without ever guessing a real one.
+
+**Expired, revoked and exhausted are told apart.** All three are `410 Gone` with a `reason`.
+Holding the code already proves somebody shared it, so distinguishing them leaks nothing, and
+"ask for another one" and "someone took this away" are different things to be told. Revocation
+is reported ahead of expiry when both are true, since the deliberate act is the useful answer.
+
+**An invite satisfies `invite_only` but not `verified_email`.** The latter is a fact about the
+account rather than about reachability, so a code must not bypass it or the gate is decorative.
+This also closed a Phase 2 inconsistency: `/join` had been refusing *every* non-open gate
+because neither could be satisfied, which would have left two behaviours for one rule. It now
+enforces `verified_email` properly too.
+
+**The audit log records invites without recording a usable code** — a four-character prefix, so
+somebody holding `AUDIT_VIEW` but not `INVITE_CREATE` cannot lift a live invite out of the log
+and hand it round.

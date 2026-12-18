@@ -9,6 +9,7 @@ pub mod asset;
 pub mod block;
 pub mod channel;
 pub mod identity;
+pub mod invite;
 pub mod mark;
 pub mod notify;
 pub mod outbox;

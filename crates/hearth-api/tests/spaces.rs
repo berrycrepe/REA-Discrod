@@ -649,7 +649,11 @@ async fn a_rolled_back_post_leaves_no_event_behind() {
     assert_eq!((posts, events), (1, 1), "a failed post left debris behind");
 }
 
-#[tokio::test]
+/// **Multi-threaded on purpose**, added when the invite work showed that the default
+/// `#[tokio::test]` runtime is single-threaded: spawned tasks interleave at await points but
+/// never genuinely overlap, so a test like this one can pass while the protection it is
+/// supposed to exercise does nothing. These inserts now race in earnest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn pagination_is_stable_under_concurrent_inserts() {
     // RECON_SPEC.md §15 Phase 2, second clause.
     //
