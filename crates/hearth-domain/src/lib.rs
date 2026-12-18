@@ -23,6 +23,7 @@ pub mod marks;
 pub mod mention;
 pub mod notify;
 pub mod rank;
+pub mod search;
 pub mod validate;
 
 pub use caps::{Caps, CapsError};

@@ -501,3 +501,52 @@ where
         .await?;
     Ok(done.rows_affected() == 1)
 }
+
+/// Every live channel in a space — rooms and threads alike.
+///
+/// Search needs both kinds in one pass: [`list_rooms`] filters to `kind = 'room'`, and calling
+/// [`list_threads`] per room would be one query per room. Ordering is by kind then creation so
+/// the caller sees rooms before the threads hanging off them.
+pub async fn channels_in_space<'e, E>(
+    executor: E,
+    space_id: SpaceId,
+) -> Result<Vec<ChannelRow>, StoreError>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    let sql = format!(
+        "SELECT {COLUMNS_C} FROM channel c \
+         WHERE c.space_id = $1 AND c.deleted_at IS NULL AND c.kind IN ('room', 'thread') \
+         ORDER BY c.kind, c.created_at"
+    );
+    let rows = sqlx::query(&sql)
+        .bind(space_id.as_uuid())
+        .fetch_all(executor)
+        .await?;
+    rows.iter().map(to_row).collect()
+}
+
+/// Which of these channels the account is a member of.
+///
+/// One query instead of one per channel, for resolving a batch of threads and chats.
+pub async fn memberships_among<'e, E>(
+    executor: E,
+    account_id: AccountId,
+    channel_ids: &[ChannelId],
+) -> Result<Vec<ChannelId>, StoreError>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    if channel_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<uuid::Uuid> = channel_ids.iter().map(|c| *c.as_uuid()).collect();
+    let rows: Vec<uuid::Uuid> = sqlx::query_scalar(
+        "SELECT channel_id FROM channel_member WHERE account_id = $1 AND channel_id = ANY($2)",
+    )
+    .bind(account_id.as_uuid())
+    .bind(&ids)
+    .fetch_all(executor)
+    .await?;
+    Ok(rows.into_iter().map(ChannelId::from_uuid).collect())
+}

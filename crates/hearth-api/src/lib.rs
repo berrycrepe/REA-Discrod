@@ -16,6 +16,7 @@ pub mod health;
 pub mod observability;
 pub mod roles;
 pub mod router;
+pub mod search;
 pub mod spaces;
 pub mod state;
 

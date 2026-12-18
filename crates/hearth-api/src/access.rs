@@ -512,3 +512,145 @@ pub async fn attach_reply_previews(
     }
     Ok(())
 }
+
+/// The channel ids this account may search, resolved per query. RECON_SPEC.md §12.6 rule 3.
+///
+/// This is the set that becomes part of the search `WHERE` clause. It is computed here, before
+/// the query runs, rather than by filtering results afterwards — a trimmed result set leaks
+/// through short pages and mismatched counts.
+///
+/// Resolution is batched per space: member facts and both grant tiers are fetched once, then
+/// every room and thread in that space is resolved from them. Threads are resolved from their
+/// **parent room's** grants with `ChannelShape::Thread`, exactly as [`channel_access`] does, so
+/// a thread cannot outlive its parent's visibility here either. Chats are membership only.
+///
+/// `scope` narrows the search; it never widens it. A `channel_id` that resolves to nothing
+/// yields an empty set rather than an error, so a caller cannot use a search to test whether a
+/// channel id exists.
+pub async fn searchable_channels(
+    state: &AppState,
+    actor: AccountId,
+    space_scope: Option<SpaceId>,
+    channel_scope: Option<ChannelId>,
+) -> ApiResult<Vec<ChannelId>> {
+    // A single channel: resolve it the ordinary way and stop. `channel_access` already
+    // handles all three kinds and returns `not_found` for anything invisible, which this
+    // swallows into an empty set.
+    if let Some(channel_id) = channel_scope {
+        return Ok(match channel_access(state, channel_id, actor).await {
+            Ok(access) if access.caps.contains(Caps::CH_VIEW) => vec![channel_id],
+            _ => Vec::new(),
+        });
+    }
+
+    let spaces = match space_scope {
+        Some(id) => vec![id],
+        None => hearth_store::space::list_my_spaces(&state.db, actor)
+            .await?
+            .into_iter()
+            .map(|s| s.id)
+            .collect(),
+    };
+
+    let now = state.clock.now();
+    let empty: Vec<hearth_domain::authz::GrantRule> = Vec::new();
+    let mut out = Vec::new();
+
+    for space_id in spaces {
+        // A non-member resolves to nothing for that space rather than to an error: with no
+        // `space_id` filter the list came from their own memberships, and with one, erroring
+        // would confirm the space exists.
+        let Some(facts) = hearth_store::space::member_facts(&state.db, space_id, actor).await?
+        else {
+            continue;
+        };
+        let (by_channel, by_shelf) =
+            hearth_store::role::grants_in_space(&state.db, space_id, actor).await?;
+        let channels = hearth_store::channel::channels_in_space(&state.db, space_id).await?;
+
+        let thread_ids: Vec<ChannelId> = channels
+            .iter()
+            .filter(|c| c.kind == "thread")
+            .map(|c| c.id)
+            .collect();
+        let member_of =
+            hearth_store::channel::memberships_among(&state.db, actor, &thread_ids).await?;
+
+        // Rooms first, keeping each room's resolved visibility so its threads can consult it
+        // without resolving the parent a second time.
+        let mut room_visible: std::collections::HashMap<ChannelId, bool> =
+            std::collections::HashMap::new();
+        for channel in channels.iter().filter(|c| c.kind == "room") {
+            let shelf_grants = channel
+                .shelf_id
+                .and_then(|s| by_shelf.get(&s))
+                .unwrap_or(&empty);
+            let channel_grants = by_channel.get(&channel.id).unwrap_or(&empty);
+            let ctx = ChannelCtx {
+                actor,
+                space_owner: facts.owner_id,
+                is_banned: facts.is_banned,
+                is_member: facts.is_member,
+                base_caps: facts.base_caps,
+                role_caps: facts.role_caps,
+                muted_until: facts.muted_until,
+                shape: ChannelShape::Room,
+                shelf_grants,
+                channel_grants,
+            };
+            let visible = authz::resolve(&ctx, now).is_ok_and(|caps| caps.contains(Caps::CH_VIEW));
+            room_visible.insert(channel.id, visible);
+            if visible {
+                out.push(channel.id);
+            }
+        }
+
+        for channel in channels.iter().filter(|c| c.kind == "thread") {
+            let Some(parent_id) = channel.parent_id else {
+                // A thread with no parent cannot have its access resolved, so it is treated
+                // as invisible rather than as visible-by-default.
+                continue;
+            };
+            let parent_visible = room_visible.get(&parent_id).copied().unwrap_or(false);
+            let shelf_grants = channels
+                .iter()
+                .find(|c| c.id == parent_id)
+                .and_then(|p| p.shelf_id)
+                .and_then(|s| by_shelf.get(&s))
+                .unwrap_or(&empty);
+            // The thread resolves from its parent's grants, never its own: a thread carries no
+            // grant rows, and reading the thread's id here would silently find none and treat
+            // a locked-down room as open.
+            let channel_grants = by_channel.get(&parent_id).unwrap_or(&empty);
+            let ctx = ChannelCtx {
+                actor,
+                space_owner: facts.owner_id,
+                is_banned: facts.is_banned,
+                is_member: facts.is_member,
+                base_caps: facts.base_caps,
+                role_caps: facts.role_caps,
+                muted_until: facts.muted_until,
+                shape: ChannelShape::Thread {
+                    parent_visible,
+                    access_is_members: channel.thread_access.as_deref() == Some("members"),
+                    in_member_list: member_of.contains(&channel.id),
+                },
+                shelf_grants,
+                channel_grants,
+            };
+            if authz::resolve(&ctx, now).is_ok_and(|caps| caps.contains(Caps::CH_VIEW)) {
+                out.push(channel.id);
+            }
+        }
+    }
+
+    // Chats belong to no space, so no space filter can include them and an explicit
+    // `space_id` must exclude them.
+    if space_scope.is_none() {
+        for chat in hearth_store::channel::list_chats(&state.db, actor).await? {
+            out.push(chat.id);
+        }
+    }
+
+    Ok(out)
+}

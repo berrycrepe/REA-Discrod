@@ -14,6 +14,7 @@ pub mod outbox;
 pub mod post;
 pub mod profile;
 pub mod role;
+pub mod search;
 pub mod space;
 
 use std::time::Duration;

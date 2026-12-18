@@ -7,15 +7,15 @@ Design and recon notes: [RECON_SPEC.md](RECON_SPEC.md). Read §8 (data model), �
 structural — several decisions there are deliberate departures from the obvious choice, and
 each records why.
 
-> **Status: Phases 0–6 of 11 complete.** Accounts, spaces, rooms, messages, direct messages,
-> threads, reactions, pins, read state and notifications work over REST; a WebSocket gateway
-> delivers them live with resume-after-disconnect; and roles, ranks, per-channel and per-shelf
-> grants, blocking, an audit log and an explainable permission resolver are in place. Search,
-> invites and uploads are not implemented, and notification **delivery** has a queue but no
-> worker yet — jobs are enqueued and nothing drains them. Gateway sessions are held **in
-> process**, so resume works within one server and not across a restart or a second instance.
-> See [What each phase added](#what-each-phase-added) below, and §15 of the spec for the full
-> plan.
+> **Status: Phases 0–7 of 11 complete.** Accounts, spaces, rooms, messages, direct messages,
+> threads, reactions, pins, read state, notifications and full-text search work over REST; a
+> WebSocket gateway delivers them live with resume-after-disconnect; and roles, ranks,
+> per-channel and per-shelf grants, blocking, an audit log and an explainable permission
+> resolver are in place. Invites and uploads are not implemented, and notification **delivery**
+> has a queue but no worker yet — jobs are enqueued and nothing drains them. Gateway sessions
+> are held **in process**, so resume works within one server and not across a restart or a
+> second instance. See [What each phase added](#what-each-phase-added) below, and §15 of the
+> spec for the full plan.
 
 ## Requirements
 
@@ -100,6 +100,7 @@ Migrations run at startup unless `HEARTH_MIGRATE_ON_START=false`.
 | `GET /v1/channels/:cid/threads` | Threads of a room. A `members` thread you are not in is **absent**. |
 | `PUT / DELETE /v1/channels/:cid/membership` | Follow or leave a thread; leave a chat. Self-follow does not reach a `members` thread. |
 | `POST /v1/channels/:cid/members/:aid` | Add someone to a `members` thread or a group chat. |
+| `GET /v1/search?q=` | Full-text search. Filters: `space_id`, `channel_id`, `author_id`, `has=attachment\|link`, `before`, `after`, `limit`, `cursor` |
 | `GET /v1/posts/:pid/marks` | Reactions on a post, most used first, with whether you are one of them |
 | `PUT / DELETE /v1/posts/:pid/marks/:emoji` | React, or take it back. **Adding a new emoji and joining an existing one cost different capabilities** |
 | `GET /v1/posts/:pid/marks/:emoji/accounts` | Who reacted with one emoji |
@@ -496,11 +497,56 @@ to express — and dropping `NOT NULL` alone wasn't enough, because a `DEFAULT` 
 that table has no primary key at all (the global scope stores a NULL `scope_id`), so an upsert
 has to name its two *partial* unique indexes explicitly.
 
+### Phase 7 — Search
+
+| New function | What you can now do |
+|---|---|
+| `GET /v1/search?q=` | Search every message you can see, with filters and jump-to-context |
+
+**The channel set is part of the query, not a filter on its results.** `store::search::search`
+takes the visible channel ids as a **required argument** — there is no way to call it that
+searches broadly and trims afterwards. That shape is the point: trimming after the fact leaks
+through short pages and through counts that don't match what you were shown. The set is
+resolved per query, batched per space, and threads resolve from their **parent room's** grant
+rows rather than their own, because a thread carries no grants and reading its id would find
+none and treat a locked-down room as wide open.
+
+**There is no total hit count, on purpose.** A truthful total would be computed over the same
+restricted set, so it tells you nothing you can't already see; an untruthful one is exactly the
+oracle this rule exists to prevent. What comes back instead is `channels_searched` — your own
+access surface. It explains why a search came back empty without describing anything you can't
+reach, and a test adds an invisible room and asserts the number doesn't move.
+
+**Search does not stem.** "run" will not match "running". The `tsvector` uses Postgres's
+`simple` configuration, which is literal and language-agnostic. Picking `english` would stem
+correctly for one language and wrongly for every other, and there's no per-space language
+setting to pick from. Being uniformly literal is easier to explain than being right in English
+and odd everywhere else — and it's asserted in a test, so nobody has to discover it.
+
+**A query that looks like search syntax is just text.** `websearch_to_tsquery` is total: unlike
+`to_tsquery` it never errors on malformed input, and the text is a bound parameter rather than
+interpolated SQL. A test throws `&&`, `||!`, `:*`, unbalanced parens and a classic injection
+string at it and asserts every one returns 200 with the table still standing.
+
+**Pagination is an opaque cursor over (rank, created_at, id).** Rank alone ties constantly, so
+the cursor carries all three and the comparison is lexicographic. Offset pagination would skip
+or repeat rows whenever someone posts mid-scroll — which is exactly when people search. The
+cursor isn't signed, because it encodes a position rather than any authority, and every result
+it leads to is re-authorized on the next request.
+
+Quoted phrases work (`"quick brown"` matches only adjacent words), excerpts come back with
+matches wrapped in `<mark>`, and each hit carries its `seq` so a client can jump straight to
+`?around=<seq>` in the channel.
+
+Also dropped a redundant index Phase 6 had added: `ix_mark_post_emoji` was byte-for-byte
+identical to an index 0001 already created, and the comment justifying it was wrong about what
+that index covered. Found while checking whether this phase's own indexes already existed —
+one of them did.
+
 ### Not implemented yet
 
 | Phase | What is missing |
 |---|---|
-| 7 | Search |
 | 8 | Invites, moderation tooling, rate limits |
 | 9–11 | Uploads, the web client, hardening |
 

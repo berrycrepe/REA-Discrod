@@ -69,6 +69,7 @@ pub fn build(state: AppState, cfg: &Config, metrics: Option<PrometheusHandle>) -
         .merge(crate::roles::routes())
         .merge(crate::chats::routes())
         .merge(crate::activity::routes())
+        .merge(crate::search::routes())
         .merge(gate);
 
     Router::new()
