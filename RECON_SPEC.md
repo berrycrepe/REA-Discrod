@@ -4,8 +4,8 @@ An independent chat and community application. Original branding, original data 
 original UI. Discord is referenced only as a source of *publicly documented* behavior and
 (pending) *publicly visible* behavior observed in a first-party test account.
 
-- **Status:** Draft 8 — recon framework + design, **approved at Draft 2 on 2026-12-17**.
-  Phases 0–5 of §15 are implemented; Phases 6–11 are not. Later drafts record what the
+- **Status:** Draft 9 — recon framework + design, **approved at Draft 2 on 2026-12-17**.
+  Phases 0–6 of §15 are implemented; Phases 7–11 are not. Later drafts record what the
   implementation forced; see the change log in §17.
 - **Date:** 2026-12-06, last revised 2026-12-18
 - **Observation status:** **128 pending-observation markers, none recorded.** (Spelled out
@@ -1116,11 +1116,21 @@ CREATE TABLE notify_pref (
   account_id      UUID NOT NULL REFERENCES account(id) ON DELETE CASCADE,
   scope_kind      notify_scope NOT NULL,           -- global|space|channel
   scope_id        UUID,                            -- NULL for global
-  level           notify_level NOT NULL,           -- all|mentions|none
-  suppress_broadcast BOOLEAN NOT NULL DEFAULT FALSE,
-  suppress_roles  BOOLEAN NOT NULL DEFAULT FALSE,
+  -- Corrected in migration 0006, Draft 9. These three were declared NOT NULL with defaults,
+  -- which makes the documented resolution semantics (most specific *set* value wins, per
+  -- field) impossible to express: a channel row setting only `muted_until` would store
+  -- level='mentions' and suppress_*=FALSE and override a broader row that had set them.
+  -- Dropping NOT NULL was not sufficient on its own -- DEFAULT survives it, so an INSERT
+  -- omitting a column still wrote FALSE. 0006 drops both, and adds a CHECK refusing an
+  -- all-unset row, which would shadow nothing while still costing a read.
+  level           notify_level,                    -- all|mentions|none; NULL = inherit
+  suppress_broadcast BOOLEAN,                      -- NULL = inherit
+  suppress_roles  BOOLEAN,                         -- NULL = inherit
   muted_until     TIMESTAMPTZ,
-  PRIMARY KEY (account_id, scope_kind, scope_id)
+  -- No primary key: the global scope stores scope_id IS NULL, and a primary key would force
+  -- it NOT NULL. Uniqueness comes from two partial unique indexes instead, which is also why
+  -- an upsert has to repeat their predicates (see `notify::put_pref`).
+  CHECK ((scope_kind = 'global') = (scope_id IS NULL))
 );
 
 -- ---------- event log: the spine of resume (§13) ----------
@@ -2145,6 +2155,24 @@ notification job sends once; and — carried over from Phase 4 — a post quoted
 from a channel the reader cannot view renders as "unavailable" with no author, body or
 timestamp (§12.6 rule 5), asserted on the response body.
 
+**Status (Draft 9): met.** All four clauses are asserted in
+`crates/hearth-api/tests/activity.rs`. Two notes on what "per the resolved preference" turned
+out to mean, since §6 of the recon half is entirely unobserved and this section specified only
+the shape:
+
+- **Mute semantics are Hearth's own design**, stated in `hearth-domain/src/notify.rs`: a mute
+  suppresses *delivery* and nothing else, so a mention still increments `mention_count` and the
+  badge still appears. Silencing a direct mention outright is the notification failure people
+  describe as the product being broken; an unwanted badge is a mild annoyance. The cost is that
+  a muted channel can still show a number, which some people read as the mute not working.
+- **Default level depends on channel kind**: `all` in a chat or a thread you are in, `mentions`
+  in a room. A room can hold hundreds of people, so defaulting it to `all` makes joining a busy
+  space an immediate flood the person then has to switch off.
+
+The mention syntax is `@[<uuid>]`, `&[<uuid>]`, `#[<uuid>]` and `@all` — bracketed, so a bare
+`@` in prose pings nobody and no escaping rule has to be learned, and id-based, so a mention
+survives a rename and a freed handle cannot silently redirect existing mentions at someone else.
+
 ### Phase 7 — Search (~1.5 weeks)
 
 Postgres full-text to start: `tsvector` column, GIN index, `websearch_to_tsquery`, filters per
@@ -2199,6 +2227,7 @@ bitset (§8.5) are the two places where that future growth was designed for, and
 two places to look before adding any of it.
 | 7 | 2026-12-18 | Phase 4 (Roles and grants) implemented, and with it two answers. **§16 Q3 — Divergence 2 reverted**: `authz::resolve` now implements the documented union semantics (base-role grant → unioned role denies → unioned role allows → member grant), so an allow at the role tier beats a deny at the role tier. `GrantRule` lost its `rank` field in favour of a `GrantSubject` tier enum, because rank cannot express union semantics and leaving it would imply ordering mattered. Resolution is now order-independent, which `role_grant_order_does_not_change_the_answer` pins; the surprising case is pinned too, not hidden. **§16 Q9 — answered (b)**, taken without waiting because Phase 4 could not settle the grant schema around an open question and (b) is additive: a `shelf_grant` table resolved as a coarser tier beneath the channel's, with live inheritance and no sync state machine. Spec corrections the implementation forced: (a) Phase 4's done-criterion demanding a rank-ordered mute is **not achievable** under the documented semantics and is restated — what is asserted is that a channel-tier deny strips a space-tier grant, which is the configuration operators use; (b) two §12.6 criteria ("absent from search", "renders as unavailable when quoted") have **no surface to test** before Phases 7 and 6 and are moved there rather than claimed; (c) §12.4 gains the rule that role creation takes **no** rank check, since a new role is inserted at the bottom — creating at the top makes `ROLE_MANAGE` useless to everyone but the owner, and comparing a rank before the insert renumbers it; (d) the `ux_role_rank` note no longer credits Divergence 2 and records that migration 0004 makes it a deferrable constraint. Bugs this phase found in **earlier** phases: `channel_access` resolved capabilities but never gated on `CH_VIEW`, so any route needing no capability (the channel record, effective-caps) confirmed a hidden room's existence — now gated centrally, with `channel_admin_access` as the one documented exception for the grant editor (Divergence 1's stated mitigation); `GET /spaces/{id}/rooms` returned every room regardless of visibility, violating §12.6 rule 1 with a perfectly ordinary 200; and four room-management routes required `SPACE_EDIT` where the capability is `ROOM_MANAGE`, so `ROOM_MANAGE` granted nothing and `SPACE_EDIT` granted room control — invisible in Phase 2, where only owners, who hold everything, exercised those routes. 310 tests pass. |
 | 8 | 2026-12-18 | Phase 5 (Chats and threads) implemented. The one-table channel model paid off as designed: posting, `seq` pagination, idempotency, the outbox, live delivery and resume needed **no** new code for chats or threads — all the work was in access resolution, which `access::channel_access` now dispatches by kind into `room_access`, `chat_access` and `thread_access`. `ChannelAccess.space_id` became `Option<SpaceId>`, because a chat belongs to no space and pretending otherwise was the only way the owner could ever have reached one. **A gap in Phase 3 found and closed**: §10.3 specifies `READY` as carrying `chats[]`, and the Phase 3 implementation omitted it — a client therefore had to make a REST call before it could subscribe to its own direct messages, on *every* reconnect. `Ready.chats` is now populated through a new `StreamAccess::chats_for`, `#[serde(default)]` so a Phase 3 client still parses a Phase 5 `READY`. (`cursors[]`, also specified there, remains unimplemented until Phase 6.) **A gap in Phase 5's own first pass, found by auditing what the tests actually exercised rather than that they passed**: §12.5.1 path 2, "posting in a thread follows it", was never implemented, and a test comment of mine asserted it worked; it is now done inside the post's own transaction, and the test asserts `following` rather than asserting the comment. Spec corrections: (a) Phase 5's criterion "its name absent from the parent timeline" has **no surface to test** before the web client and moves to Phase 10, with three substitute assertions named; (b) two of the six §12.5.1 membership paths are declared unimplemented rather than claimed — mention-based addition needs Phase 6's mention extraction, and explicit addition is an endpoint rather than an implicit effect. Deliberate choices recorded in code: group chats are **not** deduped and a 1:1 cannot be grown into one (the `chat_key` digest covers the original pair, so the chat would become reachable as a "new" 1:1 while also being a group); a block does not dissolve a group chat, because enforcing it there would let one participant silence another for everyone; and opening a chat with an account that has blocked you returns exactly what an account id that never existed returns, asserted by comparing both responses field by field. Migration `0005` adds `ux_channel_root_post` (one thread per post) and a trigger refusing a thread parented by anything but a room — both verified against PostgreSQL 18.6 by trying to violate them, not assumed. 333 tests pass. |
+| 9 | 2026-12-18 | Phase 6 (Marks, pins, read state, notifications) implemented. New pure domain modules: `mention` (bracketed, id-based syntax with a 64-target cap), `marks` (the §8.5 add/join split and mark validation), `cursor` (max-merge and clamping) and `notify` (three-scope resolution and a per-recipient `decide` returning a typed `Outcome`/`Skip` rather than a bool, so "why was I not notified" is answerable from a log). **A schema correction the spec forced**: §8.3 declared `notify_pref.level`, `suppress_broadcast` and `suppress_roles` NOT NULL with defaults, which makes the documented per-field inheritance impossible to express — a channel row setting only `muted_until` would store `level='mentions'` and `suppress_*=FALSE` and override a broader row that had set them. Migration 0006 drops NOT NULL **and the defaults**: dropping NOT NULL alone was not enough, because a DEFAULT survives it, so an INSERT omitting a column still wrote FALSE and "unset" was reachable only by binding NULL explicitly. The integration tests could not catch that second half — the store does bind every field — and it showed up only when the columns were inserted directly in SQL. 0006 also adds `ck_notify_pref_not_empty`. **A second schema fact the spec got wrong**: `notify_pref` has **no primary key**, because the global scope stores `scope_id IS NULL` and a primary key would force it NOT NULL; uniqueness comes from two *partial* unique indexes, which is why an upsert must repeat their predicates and why a single `ON CONFLICT (account_id, scope_kind, scope_id)` matched neither index and failed outright. **A second Phase 3 `READY` gap closed**: §10.3 specifies `cursors[]` and Phase 3 omitted it, as it had omitted `chats[]`; `Ready.cursors` is now populated through `StreamAccess::cursors_for`, filtered by `CH_VIEW` per channel so a cursor cannot disclose a room (§12.6 rule 8). §12.6 rule 5 is implemented as a `reply_preview` on every post in a page, redacted to `{post_id, available: false}` when the quoted post is deleted or invisible — the two cases deliberately indistinguishable. Mark validation was tightened after a test fed it a percent-encoded emoji with a trailing letter: checking "is it entirely ASCII" accepted `🙂x`, so it now refuses any ASCII alphanumeric outside the `:name:` form. Notification fan-out runs after the post commits, resolves `CH_VIEW` per recipient, and is made idempotent by `notify_job`'s (post_id, account_id) primary key — idempotent *production*, so a retried fan-out cannot double-send even if a consumer is careless; `claim` uses `FOR UPDATE SKIP LOCKED` and is a global queue, not a per-account one. 383 tests pass. |
 
 ---
 
@@ -2253,7 +2282,7 @@ Answers change the design, so they are worth settling before Phase 0.
 
 ## 17. Approval
 
-Draft 2 was approved on 2026-12-17. Phases 0–5 of §15 are implemented; Phases 6–11 are not.
+Draft 2 was approved on 2026-12-17. Phases 0–6 of §15 are implemented; Phases 7–11 are not.
 Later drafts record changes the implementation forced, not a re-opening of that approval — the
 reversal of Divergence 2 (Draft 6/7) and the answer to Q9 (Draft 7) are the two that change
 behaviour, and both are described in §12.3 and §16 so they can be reversed deliberately.

@@ -71,6 +71,14 @@ pub trait StreamAccess: Send + Sync + std::fmt::Debug {
         account_id: uuid::Uuid,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<uuid::Uuid>> + Send + 'a>>;
 
+    /// The account's read cursors, for `READY` (§8.4). Already filtered by visibility.
+    fn cursors_for<'a>(
+        &'a self,
+        account_id: uuid::Uuid,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Vec<hearth_proto::frame::CursorState>> + Send + 'a>,
+    >;
+
     /// Spaces the account belongs to, for `READY`.
     fn spaces_for<'a>(
         &'a self,
@@ -119,6 +127,13 @@ impl GateState {
 
     pub(crate) async fn chats_for(&self, account_id: uuid::Uuid) -> Vec<uuid::Uuid> {
         self.access.chats_for(account_id).await
+    }
+
+    pub(crate) async fn cursors_for(
+        &self,
+        account_id: uuid::Uuid,
+    ) -> Vec<hearth_proto::frame::CursorState> {
+        self.access.cursors_for(account_id).await
     }
 
     pub(crate) async fn spaces_for(&self, account_id: uuid::Uuid) -> Vec<uuid::Uuid> {

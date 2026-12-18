@@ -6,6 +6,7 @@
 #![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used, clippy::panic))]
 
 pub mod access;
+pub mod activity;
 pub mod auth;
 pub mod chats;
 pub mod config;

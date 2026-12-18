@@ -165,12 +165,27 @@ pub struct Ready {
     /// built against the Phase 3 protocol still parses a Phase 5 `READY`.
     #[serde(default)]
     pub chats: Vec<uuid::Uuid>,
+    /// Read position and mention count per channel (§8.4).
+    ///
+    /// Sent with `READY` so a reconnecting client can paint unread badges from the first
+    /// frame rather than after a round of REST calls. Channels the account cannot currently
+    /// view are omitted (§12.6 rule 8), so this is not a listing of what exists.
+    #[serde(default)]
+    pub cursors: Vec<CursorState>,
     /// Current head of every subscribed stream, so a client knows immediately whether its
     /// cached state is behind without waiting for an event.
     pub heads: Vec<Ack>,
     /// Set when the client's `caps_version` is behind the server's (§10.3 divergence 4).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub caps_version: Option<u32>,
+}
+
+/// One channel's read state, for `READY`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct CursorState {
+    pub channel_id: uuid::Uuid,
+    pub read_seq: i64,
+    pub mention_count: i32,
 }
 
 /// `RESUME` (op 3), C→S.

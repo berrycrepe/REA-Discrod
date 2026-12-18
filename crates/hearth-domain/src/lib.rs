@@ -16,8 +16,12 @@ pub mod auth;
 pub mod authz;
 pub mod caps;
 pub mod clock;
+pub mod cursor;
 pub mod error;
 pub mod ids;
+pub mod marks;
+pub mod mention;
+pub mod notify;
 pub mod rank;
 pub mod validate;
 

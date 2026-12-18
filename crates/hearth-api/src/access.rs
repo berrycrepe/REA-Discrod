@@ -11,7 +11,7 @@
 
 use hearth_domain::authz::{self, ChannelCtx, ChannelShape};
 use hearth_domain::caps::Caps;
-use hearth_domain::ids::{AccountId, ChannelId, SpaceId};
+use hearth_domain::ids::{AccountId, ChannelId, PostId, SpaceId};
 use hearth_domain::ErrorCode;
 use hearth_store::channel::ChannelRow;
 
@@ -458,4 +458,57 @@ fn gate_to_error(gate: authz::Gate) -> ApiError {
     } else {
         err.redact_existence()
     })
+}
+
+/// Fills in `reply_preview` for a page of posts. RECON_SPEC.md §12.6 rule 5.
+///
+/// Every quoted post is resolved through [`channel_access`], per reader. A quoted post is
+/// rendered as **unavailable** — no author, no body, no timestamp — when it is deleted, when
+/// it has vanished, or when the reader cannot view the channel it lives in. Those cases are
+/// deliberately indistinguishable from one another.
+///
+/// Replies are constrained at write time to the same channel, so in ordinary operation the
+/// visibility check passes whenever the reader can see the reply at all. It is still checked:
+/// the write-time rule could be relaxed later, a thread's access can narrow after the fact,
+/// and a check that is only correct because of an invariant elsewhere is the kind that stops
+/// being correct silently.
+pub async fn attach_reply_previews(
+    state: &AppState,
+    reader: AccountId,
+    posts: &mut [crate::spaces::dto::PostResponse],
+) -> ApiResult<()> {
+    use std::collections::HashMap;
+
+    let wanted: Vec<PostId> = posts.iter().filter_map(|p| p.reply_to_id).collect();
+    if wanted.is_empty() {
+        return Ok(());
+    }
+
+    let mut resolved: HashMap<PostId, crate::spaces::dto::ReplyPreview> = HashMap::new();
+    for id in wanted {
+        if resolved.contains_key(&id) {
+            continue;
+        }
+        let preview = match hearth_store::post::find_post(&state.db, id).await? {
+            Some(quoted) => {
+                let visible = channel_access(state, quoted.channel_id, reader)
+                    .await
+                    .is_ok();
+                if visible {
+                    crate::spaces::dto::ReplyPreview::of(&quoted)
+                } else {
+                    crate::spaces::dto::ReplyPreview::unavailable(id)
+                }
+            }
+            None => crate::spaces::dto::ReplyPreview::unavailable(id),
+        };
+        resolved.insert(id, preview);
+    }
+
+    for post in posts.iter_mut() {
+        if let Some(id) = post.reply_to_id {
+            post.reply_preview = resolved.get(&id).cloned();
+        }
+    }
+    Ok(())
 }

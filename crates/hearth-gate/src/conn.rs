@@ -341,11 +341,13 @@ async fn authenticate(
     let heads = state.stream_heads(&subscriptions).await;
     let spaces = state.spaces_for(claims.account_id).await;
     let chats = state.chats_for(claims.account_id).await;
+    let cursors = state.cursors_for(claims.account_id).await;
     let ready = Ready {
         session_id,
         account_id: claims.account_id,
         spaces,
         chats,
+        cursors,
         heads,
         // §10.3 divergence 4: only sent when the client's cached semantics are behind.
         caps_version: (auth.caps_version < state.caps_version).then_some(state.caps_version),

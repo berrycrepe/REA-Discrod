@@ -127,9 +127,62 @@ pub struct PostResponse {
     #[schema(value_type = Option<String>)]
     pub reply_to_id: Option<PostId>,
     pub reply_pings: bool,
+    /// The quoted post, rendered. `None` when this post quotes nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_preview: Option<ReplyPreview>,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub edited_at: Option<chrono::DateTime<chrono::Utc>>,
     pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// A quoted post as the reader is allowed to see it. RECON_SPEC.md §12.6 rule 5.
+///
+/// When `available` is false every other field is absent — no author, no body, no timestamp.
+/// That is the whole point: a reply is visible to anyone who can read the channel it is in,
+/// but the post it quotes may since have been deleted, and in a `'members'` thread or after a
+/// grant change it may belong to someone who can no longer be named here. Returning the id
+/// alone is not a leak (the client already has it from `reply_to_id`); returning the body
+/// would be.
+#[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
+pub struct ReplyPreview {
+    pub post_id: String,
+    pub available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+}
+
+impl ReplyPreview {
+    /// The redacted form. Used for a deleted post and for one the reader may not see, which
+    /// are deliberately indistinguishable — telling them apart would answer "did something
+    /// exist here" for a reader who is not entitled to know.
+    #[must_use]
+    pub fn unavailable(post_id: PostId) -> Self {
+        Self {
+            post_id: post_id.to_string(),
+            available: false,
+            author_id: None,
+            body: None,
+            created_at: None,
+        }
+    }
+
+    #[must_use]
+    pub fn of(post: &hearth_store::post::PostRow) -> Self {
+        if post.deleted_at.is_some() {
+            return Self::unavailable(post.id);
+        }
+        Self {
+            post_id: post.id.to_string(),
+            available: true,
+            author_id: post.author_id.map(|a| a.to_string()),
+            body: post.body.clone(),
+            created_at: Some(post.created_at.to_rfc3339()),
+        }
+    }
 }
 
 impl From<hearth_store::post::PostRow> for PostResponse {
@@ -143,6 +196,11 @@ impl From<hearth_store::post::PostRow> for PostResponse {
             body: p.body,
             reply_to_id: p.reply_to_id,
             reply_pings: p.reply_pings,
+            // Left unset by the bare conversion: filling it needs a database read and a
+            // visibility decision, so only the handlers that can make one set it. A client
+            // seeing `reply_to_id` with no preview knows to fetch it, which is the honest
+            // state rather than a silently empty quote.
+            reply_preview: None,
             created_at: p.created_at,
             edited_at: p.edited_at,
             deleted_at: p.deleted_at,

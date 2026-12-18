@@ -8,6 +8,8 @@
 pub mod block;
 pub mod channel;
 pub mod identity;
+pub mod mark;
+pub mod notify;
 pub mod outbox;
 pub mod post;
 pub mod profile;

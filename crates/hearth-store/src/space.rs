@@ -442,3 +442,23 @@ where
         .await?;
     Ok(result.rows_affected() == 1)
 }
+
+/// Every member's account id, unlimited.
+///
+/// Separate from [`list_members`], which clamps to 200 for a paged listing. Notification
+/// fan-out needs the whole set or it silently drops recipients, so the cap belongs on the
+/// listing endpoint rather than on the data.
+pub async fn member_ids<'e, E>(executor: E, space_id: SpaceId) -> Result<Vec<AccountId>, StoreError>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    let rows: Vec<uuid::Uuid> = sqlx::query_scalar(
+        "SELECT m.account_id FROM membership m
+           JOIN account a ON a.id = m.account_id
+          WHERE m.space_id = $1 AND a.deleted_at IS NULL",
+    )
+    .bind(space_id.as_uuid())
+    .fetch_all(executor)
+    .await?;
+    Ok(rows.into_iter().map(AccountId::from_uuid).collect())
+}

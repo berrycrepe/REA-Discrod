@@ -887,3 +887,87 @@ async fn a_thread_stream_follows_its_parent_rooms_visibility() {
         "a members-only thread stream leaked: {heads:?}"
     );
 }
+
+#[tokio::test]
+async fn ready_reports_read_cursors_and_omits_invisible_channels() {
+    // §8.4 and §12.6 rule 8 over the socket. A reconnecting client paints badges from the
+    // first frame; a channel it can no longer view is absent, not zeroed.
+    let h = harness_or_skip!();
+    let server = h.serve().await;
+    let owner = h.actor("gcu-o").await;
+    let member = h.actor("gcu-m").await;
+    let space_id = h.space(&owner, "Gate Cursors").await;
+    h.post(
+        &format!("/v1/spaces/{space_id}/join"),
+        &member.access,
+        serde_json::json!({}),
+    )
+    .await;
+    let open_room = h.room(&owner, &space_id, "general").await;
+    let hidden_room = h.room(&owner, &space_id, "backstage").await;
+    h.say(&owner, &open_room, "one").await;
+    h.say(&owner, &hidden_room, "two").await;
+
+    // The member reads both while both are visible.
+    for room in [&open_room, &hidden_room] {
+        let (status, body) = h
+            .req(
+                "PUT",
+                &format!("/v1/channels/{room}/cursor"),
+                Some(&member.access),
+                Some(serde_json::json!({ "read_seq": 1 })),
+                &[],
+            )
+            .await;
+        assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    }
+
+    let (_, ready) = connect_and_auth(&server.base, &member.access, vec![]).await;
+    let seen: Vec<String> = ready
+        .cursors
+        .iter()
+        .map(|c| c.channel_id.to_string())
+        .collect();
+    assert!(seen.contains(&open_room), "{seen:?}");
+    assert!(seen.contains(&hidden_room), "{seen:?}");
+
+    // Now hide one.
+    let (_, roles) = h
+        .get(&format!("/v1/spaces/{space_id}/roles"), &owner.access)
+        .await;
+    let base = roles
+        .as_array()
+        .expect("array")
+        .iter()
+        .find(|r| r["is_base"] == true)
+        .expect("base")["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+    h.req(
+        "PUT",
+        &format!("/v1/channels/{hidden_room}/grants"),
+        Some(&owner.access),
+        Some(serde_json::json!({
+            "subject_kind": "role", "subject_id": base,
+            "allow": [], "deny": ["CH_VIEW"],
+        })),
+        &[],
+    )
+    .await;
+
+    let (_, ready) = connect_and_auth(&server.base, &member.access, vec![]).await;
+    let seen: Vec<String> = ready
+        .cursors
+        .iter()
+        .map(|c| c.channel_id.to_string())
+        .collect();
+    assert!(
+        seen.contains(&open_room),
+        "the visible cursor vanished: {seen:?}"
+    );
+    assert!(
+        !seen.contains(&hidden_room),
+        "a cursor leaked a channel the member cannot see: {seen:?}"
+    );
+}

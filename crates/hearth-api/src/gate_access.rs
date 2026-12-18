@@ -104,6 +104,41 @@ impl StreamAccess for GateAccess {
         })
     }
 
+    fn cursors_for<'a>(
+        &'a self,
+        account_id: uuid::Uuid,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Vec<hearth_proto::frame::CursorState>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            let account = AccountId::from_uuid(account_id);
+            let rows = match hearth_store::notify::cursors_for(&self.state.db, account).await {
+                Ok(rows) => rows,
+                Err(err) => {
+                    tracing::warn!(error = %err, "cursor list for READY failed");
+                    return Vec::new();
+                }
+            };
+            // §12.6 rule 8: a cursor for a channel this account can no longer view is
+            // omitted. Resolved through the same path a REST read uses, so the socket and
+            // `GET /v1/me/cursors` cannot disagree about what exists.
+            let mut out = Vec::with_capacity(rows.len());
+            for row in rows {
+                if crate::access::channel_access(&self.state, row.channel_id, account)
+                    .await
+                    .is_ok()
+                {
+                    out.push(hearth_proto::frame::CursorState {
+                        channel_id: row.channel_id.into_uuid(),
+                        read_seq: row.read_seq,
+                        mention_count: row.mention_count,
+                    });
+                }
+            }
+            out
+        })
+    }
+
     fn spaces_for<'a>(
         &'a self,
         account_id: uuid::Uuid,

@@ -682,6 +682,21 @@ pub async fn create_post(
         }
     }
 
+    // Write-time mention extraction (§15 Phase 6). Parsed from the body rather than taken
+    // from the client, so a client cannot claim a mention the text does not contain — which
+    // would otherwise be a way to ping anyone in a space with no visible evidence.
+    let mentions = hearth_domain::mention::extract(&text);
+    if mentions.broadcast {
+        // `@all` is the one mention that costs a capability, because it is the one that can
+        // wake a whole space. A body containing it from someone without the capability is
+        // refused outright rather than silently stripped: silently changing what someone
+        // wrote is worse than telling them no.
+        access::require(access.caps, Caps::CH_MENTION_BROADCAST)?;
+    }
+    if !mentions.roles.is_empty() {
+        access::require(access.caps, Caps::CH_MENTION_ROLE)?;
+    }
+
     let now = state.clock.now();
     let post_id = PostId::new();
     let mut tx = state
@@ -724,6 +739,11 @@ pub async fn create_post(
                 .await?;
             }
 
+            // Write-time mention extraction (§15 Phase 6). Recorded in the same transaction
+            // as the post, so `post_mention` can never describe a post that does not exist,
+            // and a reader that sees the post can always see what it mentioned.
+            hearth_store::notify::record_mentions(&mut tx, post.id, &mentions).await?;
+
             // The transactional outbox: the post and its event commit together or not at all.
             outbox::append(
                 &mut tx,
@@ -758,6 +778,24 @@ pub async fn create_post(
             {
                 tracing::warn!(error = %err, "bus publish failed; clients will resync");
             }
+
+            // Notification fan-out, deliberately after the commit: the author is waiting on
+            // the post, not on everyone else's badge, and `notify_job`'s (post, account) key
+            // makes a retry safe. A failure here is logged and does not fail the request —
+            // rejecting a message that is already stored would be the worse outcome.
+            if let Err(err) = crate::activity::fanout::fan_out(
+                &state,
+                post.id,
+                &access.channel,
+                access.space_id,
+                Some(caller.account_id),
+                &mentions,
+            )
+            .await
+            {
+                tracing::warn!(error = ?err, post_id = %post.id, "notification fan-out failed");
+            }
+
             Ok((StatusCode::CREATED, Json(post.into())))
         }
         // Identical retry: 200, not 201, and no second event. Returning the original post is
@@ -803,8 +841,12 @@ pub async fn list_posts(
         }
         None => hearth_store::post::page_before(&state.db, channel_id, q.before, limit).await?,
     };
+    let mut posts: Vec<PostResponse> = page.posts.into_iter().map(Into::into).collect();
+    // §12.6 rule 5: a quoted post the reader may not see renders as unavailable rather than
+    // being omitted or, worse, inlined.
+    access::attach_reply_previews(&state, caller.account_id, &mut posts).await?;
     Ok(Json(PostPage {
-        posts: page.posts.into_iter().map(Into::into).collect(),
+        posts,
         next_before: page.next_before,
     }))
 }

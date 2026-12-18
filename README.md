@@ -7,13 +7,14 @@ Design and recon notes: [RECON_SPEC.md](RECON_SPEC.md). Read §8 (data model), �
 structural — several decisions there are deliberate departures from the obvious choice, and
 each records why.
 
-> **Status: Phases 0–5 of 11 complete.** Accounts, spaces, rooms, messages, direct messages
-> and threads work over REST; a WebSocket gateway delivers them live with
-> resume-after-disconnect; and roles, ranks, per-channel and per-shelf grants, blocking, an
-> audit log and an explainable permission resolver are in place. Reactions, read cursors,
-> search and invites are not implemented. Gateway sessions are held **in process**, so resume
-> works within one server and not across a restart or a second instance. See
-> [What each phase added](#what-each-phase-added) below, and §15 of the spec for the full
+> **Status: Phases 0–6 of 11 complete.** Accounts, spaces, rooms, messages, direct messages,
+> threads, reactions, pins, read state and notifications work over REST; a WebSocket gateway
+> delivers them live with resume-after-disconnect; and roles, ranks, per-channel and per-shelf
+> grants, blocking, an audit log and an explainable permission resolver are in place. Search,
+> invites and uploads are not implemented, and notification **delivery** has a queue but no
+> worker yet — jobs are enqueued and nothing drains them. Gateway sessions are held **in
+> process**, so resume works within one server and not across a restart or a second instance.
+> See [What each phase added](#what-each-phase-added) below, and §15 of the spec for the full
 > plan.
 
 ## Requirements
@@ -99,6 +100,16 @@ Migrations run at startup unless `HEARTH_MIGRATE_ON_START=false`.
 | `GET /v1/channels/:cid/threads` | Threads of a room. A `members` thread you are not in is **absent**. |
 | `PUT / DELETE /v1/channels/:cid/membership` | Follow or leave a thread; leave a chat. Self-follow does not reach a `members` thread. |
 | `POST /v1/channels/:cid/members/:aid` | Add someone to a `members` thread or a group chat. |
+| `GET /v1/posts/:pid/marks` | Reactions on a post, most used first, with whether you are one of them |
+| `PUT / DELETE /v1/posts/:pid/marks/:emoji` | React, or take it back. **Adding a new emoji and joining an existing one cost different capabilities** |
+| `GET /v1/posts/:pid/marks/:emoji/accounts` | Who reacted with one emoji |
+| `GET /v1/channels/:cid/pins` | A channel's pinned posts |
+| `PUT / DELETE /v1/channels/:cid/pins/:pid` | Pin or unpin. Needs `CH_PIN`; the post must be in that channel |
+| `PUT /v1/channels/:cid/cursor` | Report your read position. Moves forward only, clamped to the head |
+| `GET /v1/me/cursors` | Read position and mention badge per channel. Invisible channels omitted |
+| `GET / PUT /v1/me/notify` | Your global notification preference |
+| `PUT /v1/spaces/:id/notify` | Per-space override |
+| `GET / PUT /v1/channels/:cid/notify` | Per-channel override, and what is actually in force plus which scopes set it |
 | `GET /v1/me/blocks` | Accounts you have blocked. There is no reverse view, by design. |
 | `PUT / DELETE /v1/me/blocks/:aid` | Block or unblock. Idempotent, and silent about whether the account exists. |
 | `GET / POST /v1/spaces/:id/roles` | List and create roles. A new role is created at the **bottom** of the rank order. |
@@ -422,11 +433,73 @@ assumed: `ux_channel_root_post` allows one thread per post, so a double-click ca
 discussion across two threads; and a trigger refuses to hang a thread off anything but a room,
 which the API reports as a 422 before the database ever sees it.
 
+### Phase 6 — Reactions, read state and notifications
+
+| New function | What you can now do |
+|---|---|
+| `PUT`/`DELETE /v1/posts/:pid/marks/:emoji` | React to a message, or take it back |
+| `GET /v1/posts/:pid/marks[/:emoji/accounts]` | See the reaction row, and who is in it |
+| `PUT`/`DELETE /v1/channels/:cid/pins/:pid` | Pin and unpin |
+| `PUT /v1/channels/:cid/cursor`, `GET /v1/me/cursors` | Read position and unread badges, shared across your devices |
+| `GET`/`PUT` notify at three scopes | Control what notifies you, globally, per space, per channel |
+
+**Reacting splits into two capabilities.** Adding an emoji nobody has used yet costs
+`CH_MARK_ADD`; piling onto one already there costs `CH_MARK_JOIN`. The split exists because
+choosing *which* reactions appear sets a channel's tone in a way that joining an existing one
+does not — so a room can let everyone pile on while reserving the first move. Which one you
+are charged is read **inside** the insert's transaction, or two people adding the same new
+emoji at once would both be charged the cheaper one.
+
+**Read state is server-side and moves forward only.** The merge is `GREATEST` in SQL, not
+read-modify-write, so two devices reporting concurrently cannot lose an update. A phone that
+was offline for an hour reports a position behind the desktop's; taking the maximum means a
+late report can't resurrect messages you've already read. The cost is honest: "mark as unread"
+can't be a cursor write, and will need its own operation. A position past the channel head is
+clamped, or every future message would arrive pre-read.
+
+**Mentions are bracketed and id-based** — `@[uuid]`, `&[uuid]`, `#[uuid]`, and `@all`. A bare
+`@` is prose: "email me @ work" pings nobody, and there is no escaping rule to learn. Using ids
+rather than handles means a mention survives a rename, and a freed handle can't silently
+redirect existing mentions at whoever registers it next. Mentions are extracted from the body
+**server-side**, never taken from the client, so a client can't claim a mention the text
+doesn't contain. `@all` and role mentions each cost a capability, and a body containing one
+from someone without it is refused rather than silently stripped — quietly changing what
+someone wrote is worse than telling them no.
+
+**Muting suppresses delivery, not the badge.** A mention in a muted channel still increments
+your count; it just doesn't try to reach you. Silencing a direct mention outright is the
+notification failure people describe as the product being broken, whereas a badge you didn't
+want is a mild annoyance. Level `none` is the stronger setting and stops both. This is Hearth's
+own design — §6 of the recon half is entirely unobserved.
+
+**Preferences inherit per field, not per row.** Global → space → channel, with the most
+specific *set* value winning for each field independently. A channel preference that sets only
+a mute does not reset your level or your suppressions. `GET /v1/channels/:cid/notify` returns
+what is in force **and which scopes contributed**, for the same reason §12.7 exposes a
+capability trace: "why am I not being notified" is otherwise unanswerable.
+
+**A quoted message you may not see renders as unavailable** — no author, no body, no
+timestamp, just the id you already had. A deleted post and one you lack access to are
+deliberately indistinguishable, because telling them apart answers "did something exist here"
+for someone not entitled to know.
+
+**Notification delivery is a queue, and it is idempotent at production rather than only at
+consumption.** `notify_job`'s primary key is (post, recipient), so a retried fan-out cannot
+create a second job; workers claim with `FOR UPDATE SKIP LOCKED`, and marking one delivered
+succeeds exactly once. Fan-out runs **after** the post commits — the author is waiting on their
+message, not on everyone else's badge — and resolves `CH_VIEW` per recipient, because a badge
+for a hidden room would disclose it just as surely as its name would.
+
+Two things this phase found and fixed in the schema the spec specified: `notify_pref`'s three
+preference columns were `NOT NULL` with defaults, which makes per-field inheritance impossible
+to express — and dropping `NOT NULL` alone wasn't enough, because a `DEFAULT` survives it. And
+that table has no primary key at all (the global scope stores a NULL `scope_id`), so an upsert
+has to name its two *partial* unique indexes explicitly.
+
 ### Not implemented yet
 
 | Phase | What is missing |
 |---|---|
-| 6 | Reactions, read cursors, notifications |
 | 7 | Search |
 | 8 | Invites, moderation tooling, rate limits |
 | 9–11 | Uploads, the web client, hardening |

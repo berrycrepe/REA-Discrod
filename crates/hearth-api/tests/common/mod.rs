@@ -185,6 +185,62 @@ impl Harness {
         }
     }
 
+    /// A second signed-in session for the same account — a second device.
+    ///
+    /// Signs in again rather than reusing the token, because the Phase 6 criterion is about
+    /// two *devices*, and sharing one token would prove nothing about per-session state.
+    pub async fn sign_in_again(&self, actor: &Actor) -> Actor {
+        let (status, body) = self
+            .req(
+                "POST",
+                "/v1/auth/login",
+                None,
+                Some(serde_json::json!({
+                    "identifier": actor.handle,
+                    "password": TEST_PASSWORD,
+                })),
+                &[],
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "second sign-in failed: {body}");
+        Actor {
+            handle: actor.handle.clone(),
+            account_id: actor.account_id.clone(),
+            access: body["access_token"].as_str().expect("token").to_owned(),
+            refresh: body["refresh_token"].as_str().expect("token").to_owned(),
+        }
+    }
+
+    /// The pool, for tests that assert on store-level behaviour with no endpoint.
+    pub fn db(&self) -> &hearth_store::PgPool {
+        &self.pool
+    }
+
+    /// This account's mention badge for one channel, or 0 when there is no cursor.
+    ///
+    /// Read through `GET /v1/me/cursors`, deliberately: a channel the account cannot see is
+    /// omitted there (§12.6 rule 8), so a test that expects 0 for a hidden room is asserting
+    /// the rule rather than working around it.
+    pub async fn mention_count(&self, actor: &Actor, channel_id: &str) -> i64 {
+        let (status, body) = self.get("/v1/me/cursors", &actor.access).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body.as_array()
+            .expect("array")
+            .iter()
+            .find(|c| c["channel_id"] == channel_id)
+            .and_then(|c| c["mention_count"].as_i64())
+            .unwrap_or(0)
+    }
+
+    /// Undelivered notification jobs for this account.
+    pub async fn pending_notifications(&self, actor: &Actor) -> usize {
+        let id = hearth_domain::ids::AccountId::from_uuid(actor.account_id.parse().expect("uuid"));
+        hearth_store::notify::pending_for(&self.pool, id, 100)
+            .await
+            .expect("pending")
+            .len()
+    }
+
     /// Creates a space owned by `actor` and returns its id.
     pub async fn space(&self, actor: &Actor, name: &str) -> String {
         let (status, body) = self
