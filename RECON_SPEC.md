@@ -4,8 +4,8 @@ An independent chat and community application. Original branding, original data 
 original UI. Discord is referenced only as a source of *publicly documented* behavior and
 (pending) *publicly visible* behavior observed in a first-party test account.
 
-- **Status:** Draft 15 — recon framework + design, **approved at Draft 2 on 2026-12-17**.
-  Phases 0–8 of §15 are implemented, plus the background worker and invites; Phases 9–11 are not. Later drafts record what the
+- **Status:** Draft 16 — recon framework + design, **approved at Draft 2 on 2026-12-17**.
+  Phases 0–8 of §15 are implemented, plus the background worker and invites. Phase 9 is part-built: the client's behaviour is in place and tested, its §14 identity and sign-in are not. Phase 10 has not started. Later drafts record what the
   implementation forced; see the change log in §17.
 - **Date:** 2026-12-06, last revised 2026-12-18
 - **Observation status:** **128 pending-observation markers, none recorded.** (Spelled out
@@ -1323,7 +1323,7 @@ hearth/
 | Metrics | `metrics` + `metrics-exporter-prometheus` | Standard scrape endpoint. |
 | Config | `figment` or `config` | Layered: file, then env, then flags. |
 | Errors | `thiserror` in libraries, `anyhow` only in binaries | The conventional split. |
-| API docs | `utoipa` | OpenAPI generated from the handlers, so it cannot drift. |
+| API docs | `utoipa` | **Not yet realised.** The dependency is present and ~32 DTOs derive `ToSchema`, but there are no `#[utoipa::path]` annotations, no `OpenApi` document and no served spec, so no OpenAPI document exists. Annotating the handlers is Phase 10 work. |
 | Tests | `sqlx::test`, `testcontainers`, `insta` | Real Postgres per test, snapshot assertions on wire shapes. |
 | Fuzzing | `cargo-fuzz` on the markup parser and the event decoder | The two places untrusted input meets a parser. |
 
@@ -2284,6 +2284,35 @@ the §14 identity.
 reconnect all three arrive in order exactly once; every state in §13.5 is reachable in a demo
 script; a hard quit with pending writes loses nothing.
 
+**Status (Draft 16): partly met — the behaviour is met and asserted; the identity is not.**
+`clients/web`, TypeScript and React per §16 Q6, 155 tests.
+
+| Done-criterion | Where it is asserted |
+|---|---|
+| Offline compose of three posts, arriving in order exactly once | `gate/drain.test.ts`, first case: three posts queued with no network, then drained against a recording double. Asserts the **order offered**, that each key is offered once per success, and that exactly three confirmed posts exist with no duplicates. |
+| A hard quit with pending writes loses nothing | Same file, second case: the drain is interrupted after the first send succeeds, the database is closed and reopened — which is what a reload does — and the remaining two are delivered in order, under their original keys, with the first never re-offered. |
+| Browsable with the network off | Reads come from the local store (`store/db.ts`); nothing in the read path touches the network. |
+| Every state in §13.5 reachable | `ui/states.test.tsx` renders **all nine** and asserts §13.5's invariants over each: words rather than a blank pane, no raw code or machine string, a live region, and a glyph so nothing depends on colour. Stronger than the demo script the criterion asks for, and it keeps holding when nobody is running the demo. |
+
+**Nine states, not eight.** §13.5's table has eight rows, but §13.2's ladder names **three**
+terminal close codes — 4403, 4409, 4426 — and requires each to "show a specific user-visible
+state". The table supplies copy for 4403 (`access_lost`) and 4426 (`update_required`) and
+**none for 4409**. It is not folded into `access_lost`: that row means "kicked, banned, or room
+deleted", and telling someone they have lost access when they have merely opened the app
+elsewhere would be false, with a different remedy. Added as `superseded`; §13.5's table should
+gain the row.
+
+**What is not met.** The §14 identity: there is no original wordmark or icon (the header
+typesets the name, which is not a mark), no icon set with its licence recorded, and no
+`THIRD_PARTY.md`. The palette *is* done and is §14-compliant — one warm accent and a warm
+neutral ramp, explicitly not blurple-on-dark-grey — and every foreground/background pair it
+defines is checked against WCAG 2.2 AA in both themes by `ui/contrast.test.ts`, which parses
+`tokens.css` rather than taking a comment's word for it. Sign-in is not built, so the client
+cannot yet reach a live server: `Connection` is tested against a socket double, and the gateway
+has never been driven from a browser. Radix and TanStack Virtual were named in §16 Q6 and are
+**not** used — the components here are small enough not to need them, and the timeline is not
+virtualized, which will matter at a few thousand posts.
+
 ### Phase 10 — Hardening (~2 weeks)
 
 Two-tier rate limiting. `cargo-fuzz` on the markup parser and the event decoder. Load test of
@@ -2355,13 +2384,28 @@ Answers change the design, so they are worth settling before Phase 0.
    significantly cheaper and would shrink Phase 6.
 5. **Threads in MVP at all?** Phase 5 could ship chats only and defer threads, saving ~1 week.
    The `channel` abstraction means adding them later is genuinely cheap.
-6. **Web client framework — ANSWERED on 2026-12-20: TypeScript + React.** Vite, Radix for
-   accessible primitives, TanStack Virtual for the timeline, Dexie over IndexedDB for the local
-   store and the persisted outbox, and a typed API client **generated from the `utoipa` OpenAPI
-   schema** rather than hand-written — `utoipa` is already a dependency, which removes most of
-   the usual objection that a TypeScript client drifts from the Rust types. A desktop wrapper
-   was considered and deferred: a Tauri shell is additive on top of this choice, so nothing is
-   foreclosed.
+6. **Web client framework — ANSWERED on 2026-12-20: TypeScript + React.** Vite, Dexie over
+   IndexedDB for the local store and the persisted outbox, and hand-written wire types. A
+   desktop wrapper was considered and deferred: a Tauri shell is additive on top of this
+   choice, so nothing is foreclosed.
+
+   **Correction (Draft 16).** This answer originally said the API client would be *generated
+   from the `utoipa` OpenAPI schema*, and leaned on that to dismiss the drift objection. That
+   was wrong, and it was wrong when written. `utoipa` is a dependency and about 32 DTOs carry
+   `ToSchema`, but there are **no** `#[utoipa::path]` annotations, **no** `OpenApi` document
+   struct, and nothing serving a spec — so there is no schema to generate from. §9.2's tooling
+   table claims "OpenAPI generated from the handlers, so it cannot drift", which describes an
+   intention rather than the code. Producing a real schema means annotating roughly sixty
+   handlers; that is API-documentation work, it belongs with Phase 10, and it was recorded as
+   outstanding rather than quietly folded into Phase 9.
+
+   So the drift objection stands, and is answered differently: only the endpoints the client
+   actually uses are typed, which is a much smaller surface, and the two places where the
+   client mirrors something the server *computes* rather than merely echoes — the capability
+   bitset and the gateway's op and close codes — are guarded by tests that parse `caps.rs` and
+   `gate.rs` and fail on any disagreement, in either direction. Plain data shapes have no such
+   guard: a field renamed on the server surfaces as `undefined` in the client. That is the
+   honest residual cost of this decision.
 
    Chosen on where the risk in Phase 9 actually sits. Its done-criteria are a persisted outbox
    that survives a hard quit, offline browsing, and exactly-once ordered replay on reconnect —
@@ -2443,3 +2487,4 @@ server-side, threads included, and Phases 0–2 started while §7.6 stays pendin
 | 13 | 2026-12-18 | **Background worker implemented** (`hearth-worker`), closing three things earlier phases left enqueued with nothing consuming them. The finding that reframed it: the API appends **25 event kinds** through `outbox::append` across 19 call sites and published exactly **one** of them, `post.created`, inline — so a connected client learned about a reaction, a pin, a deletion, a role change or a new member only on resume. The worker makes the event log the publisher of record and all 25 are now delivered live. Design decisions and the reasoning: (a) §9.3's "sweeps recent committed events" is implemented as a **per-stream watermark** (`0009_outbox_cursor.sql`) rather than a time window, which is sound only because `outbox::append`'s `ON CONFLICT DO UPDATE ... RETURNING` holds a row lock on `stream_head` for the rest of its transaction — so within a stream, seq order *is* commit order with no gaps, and there is no window in which seq 6 is visible while seq 5 is uncommitted. Verified against PostgreSQL 18.6, not assumed. (b) Posting **keeps** its inline publish, because a chat message should not wait for a polling interval; to stop the worker delivering every post a second time, a successful inline publish advances the watermark, **conditionally on being contiguous** (`published_seq = seq - 1`). An unconditional advance would be a lost-event bug, since publishes happen after commit and two concurrent posts in one channel can finish in either order: seq 5 recording itself while seq 4 was unpublished would mark seq 4 delivered forever. An out-of-order inline publish therefore records nothing and leaves the stream to the worker — costing a *duplicate*, which §13.1's at-least-once already requires clients to tolerate, rather than a *loss*, which it does not. Both guards (contiguity, and refusing to create a watermark above seq 1) have tests confirmed to fail without them; the first version of the out-of-order test passed with the guard weakened, because an empty cursor cannot distinguish a correct check from a broken one, and was rewritten to skip a seq over an existing watermark. (c) The publisher **stops at the first failure on a stream** rather than skipping ahead, because the watermark is one number and advancing past a gap would strand the failed event permanently. (d) **No notification transport exists in any phase of §15** — not email, not push. `RecordingDeliverer` records ids and sends nothing, which is the correct behaviour for a deployment with none configured rather than a stub; it logs no message text, since a notification's content is the post body and an operator's log has different access rules from the conversation. The claim/deliver/defer protocol, the attempt counter and the drop-after-8 rule are real and tested. (e) The jobs run **in the API process by default**: with the in-process bus a separate worker would publish into a void, because the gateway holding the subscribers is in the API process, so it would mark events published, deliver them to nobody, and log nothing alarming. `hearth-worker`'s binary therefore refuses to start without a Redis URL. This also makes explicit a deployment constraint the spec had not stated: with `MemoryBus` you must run exactly **one** API instance, since two would share one watermark while holding separate buses. (f) **Deliberately not built**: event-log partition retention (§8.6 D9) and orphaned-blob collection. Both delete user data on a timer, both are the kind of job that is wrong in a way nobody notices until the data is gone, and neither is needed for anything to work. (g) Every job is a **global sweep**, which makes them safe across several worker processes and impossible to test in parallel against one database — a drain with a working deliverer claims the job a deferring test is asserting about. The 16 worker tests serialize on one lock; this surfaced as a failure only on a *freshly created* database, which is now part of the verification routine. (h) Housekeeping found while editing: draft rows 7–12 had been appended into the middle of §15, after "Explicitly out of MVP scope", with no table header — six drafts of history were rendering as a stray block instead of as change-log rows. Moved into this table. 468 tests pass. |
 | 14 | 2026-12-18 | **Invites implemented** — the last unclaimed piece of the §10.1 surface. Nothing in §15 ever owned it: draft 4 recorded invites as "Phase 7", Phase 7 turned out to be search, and the hand-off was never picked up, so the `invite` table has sat unused since `0001_init.sql` and §8.5 bits 5 and 6 granted nothing. Five endpoints, 32 tests, no migration needed. Decisions and the reasoning: (a) **`max_uses` is exact under concurrency.** `accept` takes a `SELECT ... FOR UPDATE` row lock on the invite before deciding whether a seat is free, so two accounts racing for the last one serialize instead of both reading `uses = 0` and both getting in. (b) **A test that proved nothing, found by the usual control.** The first concurrency test passed with `FOR UPDATE` deliberately removed, because `#[tokio::test]` builds a *single-threaded* runtime: `join_all` interleaves the accepts at await points but they never genuinely overlap. Switched to `flavor = "multi_thread"`, it now fails three times out of three without the lock and passes five out of five with it. **This generalizes**, so `pagination_is_stable_under_concurrent_inserts` — Phase 2's 40-post race, which spawns tasks on the same single-threaded runtime — was switched to a multi-threaded runtime as well; it still passes, so the property holds, but until now the test was weaker than its name claimed. Any future concurrency test in this project must say `flavor = "multi_thread"` or it is decoration. (c) Codes are 10 characters of Crockford base32 (digits and letters less `I`, `L`, `O`, `U`), drawn **five bits at a time** from the CSPRNG rather than by `% 32` — both are unbiased at exactly 32 symbols, but only the bit-width draw stays unbiased if anyone edits the alphabet. On input, case, spaces and hyphens are ignored and `I`/`L` fold to `1`, `O` to `0`; **`U` is not folded onto `V`**, because turning one mistyped character into a different *valid* code is worse than refusing. (d) A malformed code answers **`not_found`, not `validation_failed`**: the code is the invite's only secret, and reporting "not well-formed" would let someone narrow the code space without guessing a whole code. (e) Expired, revoked and exhausted are **told apart** in a `410 Gone` `reason`, with revocation reported ahead of expiry when both hold. §2.2 asks whether the precedent distinguishes revoked from expired and that observable is still unrecorded, so this is Hearth's own choice: holding the code already proves someone shared it, so distinguishing leaks nothing, while collapsing them would make a revocation indistinguishable from a server fault. (f) An invite satisfies `invite_only` — its purpose — but **not** `verified_email`, which is a fact about the account rather than about reachability. Implementing that check made draft 4's `/join` behaviour inconsistent, since Phase 2 refused *every* non-open gate on the grounds that neither could be satisfied; `/join` now enforces `verified_email` properly, so one rule no longer has two behaviours. (g) A repeat accept by an existing member is **success with `joined: false` and no use counted**: a second click on a link must not burn a seat. Revoking twice is likewise success, and keeps the first `revoked_at` so the record shows when the decision was made rather than when it was last clicked. (h) The unauthenticated preview (§10.1) shows name, icon, member count, target room, gate and state, and deliberately **omits** `uses`, `max_uses` and the creator — a visitor deciding whether to join has no use for them, and they would tell an unauthenticated caller how fast a space is growing. A soft-deleted space previews as `not_found`, so invites cannot outlive it. (i) The audit entry carries a **four-character prefix**, not the code: `audit_entry.target_id` is a UUID and an invite is keyed by text, and a full code in the detail would let anyone with `AUDIT_VIEW` but not `INVITE_CREATE` lift a live invite. (j) Ceilings on `max_uses` (1,000,000) and lifetime (30 days) — unlimited is still available by omitting the field, so an explicit value beyond these is more likely a unit mix-up. 499 tests pass. |
 | 15 | 2026-12-20 | **§16 Q6 answered: TypeScript + React** for the Phase 9 client, with the API client generated from the existing `utoipa` OpenAPI schema; a Tauri desktop wrapper considered and deferred as additive. No code changed. Reasoning is in §16 Q6, but one finding is worth recording on its own: the Rust-client alternative was **measured rather than assumed**, and `hearth-domain` does **not** compile to `wasm32-unknown-unknown` today — `jsonwebtoken` → `ring` fails to build its C sources for that target, and `uuid` needs its `js` feature plus `getrandom`'s `wasm_js` backend. So the appealing claim that a wasm client could share `authz::resolve` with the server, making §12.7's explainer exact instead of a reimplementation, costs a feature-gating refactor of the crate before it is true at all. Also corrects something said in conversation: Phase 9 was described as blocked only on this question, but Q8 records it as depending on §6.2 **in full** — 20 unrecorded observations covering notifications and error states, which §13.5 names as the pass that exists to pressure-test the degraded-state table. Choosing a framework unblocks building; that table would still be designed without evidence. 499 tests pass, unchanged. |
+| 16 | 2026-12-20 | **Phase 9 part-built: the web client's behaviour, not its identity.** `clients/web` — TypeScript and React per §16 Q6 — with the local store and persisted outbox (§13.3), the reconnect ladder (§13.2), the degraded-state table (§13.5) and the §12.7 explainer. 155 client tests; the Rust workspace is unchanged at 499. Phase 9's two hardest done-criteria are asserted rather than demonstrated: offline compose of three posts arriving in order exactly once, and a hard quit mid-drain losing nothing. **Corrects §16 Q6 and §9.2:** both claimed the client would be generated from a `utoipa` OpenAPI schema, and there is no such schema — no `#[utoipa::path]`, no `OpenApi` document, nothing served. Wire types are hand-written for the endpoints used; the capability bitset and the gateway's op and close codes are guarded by tests that parse `caps.rs` and `gate.rs`. **Adds a ninth degraded state,** `superseded`: §13.2 names three terminal closes and §13.5 supplies copy for two. Not met: the §14 identity (no wordmark, icon set or `THIRD_PARTY.md`), sign-in, and timeline virtualization. |

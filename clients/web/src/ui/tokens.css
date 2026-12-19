@@ -1,0 +1,89 @@
+/*
+ * Hearth's palette. RECON_SPEC.md §14.
+ *
+ * One accent plus a neutral ramp, with both themes derived from the same tokens. The accent is
+ * a warm terracotta and the neutrals are warm greys — §14 rules out a blurple/indigo-on-dark-
+ * grey scheme explicitly, and the name suggests hearth-light rather than screen-blue.
+ *
+ * Every foreground/background pair named here is checked against WCAG 2.2 AA by
+ * `contrast.test.ts`, which parses this file. §14 calls accessibility a gate rather than a
+ * polish pass, so the contrast ratios are asserted rather than eyeballed.
+ */
+:root {
+  --h-bg: #fffcf8;
+  --h-surface: #ffffff;
+  --h-surface-sunken: #f6f1ea;
+  --h-text: #1c1917;
+  --h-text-muted: #595149;
+  --h-accent: #a8431c;
+  --h-accent-text: #ffffff;
+  --h-border: #ded5c9;
+  --h-focus: #8c3714;
+
+  /* State colours. Never the only signal: §14 forbids meaning carried by colour alone, so
+     every state also carries an icon and its own words from §13.5's table. */
+  --h-warn: #8a5a00;
+  --h-danger: #a3231b;
+  --h-ok: #2f6b3f;
+
+  --h-radius: 10px;
+  --h-gap: 12px;
+  --h-font: "Inter", "Source Sans 3", system-ui, -apple-system, sans-serif;
+}
+
+[data-theme="dark"] {
+  --h-bg: #17130f;
+  --h-surface: #211c17;
+  --h-surface-sunken: #110e0b;
+  --h-text: #f6f1ea;
+  --h-text-muted: #b5a99a;
+  --h-accent: #ff9a63;
+  --h-accent-text: #17130f;
+  --h-border: #3a322a;
+  --h-focus: #ffb68a;
+
+  --h-warn: #e0a74a;
+  --h-danger: #ff8a7d;
+  --h-ok: #74c98a;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--h-bg);
+  color: var(--h-text);
+  font-family: var(--h-font);
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+/* §14: visible focus, on every control, never removed. */
+:focus-visible {
+  outline: 2px solid var(--h-focus);
+  outline-offset: 2px;
+}
+
+/* §14: respect prefers-reduced-motion. Transitions are an enhancement, not a dependency. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+.h-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

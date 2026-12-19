@@ -5,3 +5,10 @@
 !.env.example
 /data
 .DS_Store
+
+# Web client (clients/web). The lockfile is deliberately *not* ignored: CI runs `npm ci`,
+# which needs it, and an unpinned dependency tree is how a build stops being reproducible.
+node_modules/
+clients/web/dist/
+clients/web/coverage/
+clients/web/*.tsbuildinfo

@@ -624,14 +624,55 @@ feature whose failure mode is a security hole rather than a missing convenience:
 
 | Phase | What is missing |
 |---|---|
-| 9 | The web client: local store, persisted outbox, reconnect ladder, the eight degraded states of §13.5, capability-driven affordances. **Stack decided 2026-12-20: TypeScript + React**, with the API client generated from the existing `utoipa` OpenAPI schema. Still depends on §6.2's observations in full. |
-| 10 | Hardening: rate-limit tuning, fuzzing, a 10k-connection load test, backup and PITR drill, retention jobs, an accessibility audit, a threat model. |
+| 9 | Part-built. The behaviour is in place and tested (see below); the §14 identity is not — no original wordmark or icon, no icon set with its licence recorded, no `THIRD_PARTY.md`. Sign-in is not built, so the client cannot yet reach a live server, and the timeline is not virtualized. |
+| 10 | Hardening: rate-limit tuning, fuzzing, a 10k-connection load test, backup and PITR drill, retention jobs, an accessibility audit, a threat model. Also the `utoipa` annotations, since no OpenAPI document exists yet. |
 
 Not tied to a phase, and each stated where it lives in the code rather than only here: there is
 **no notification transport** (the worker records what it would have sent), gateway sessions are
 held **in process** so resume does not survive a restart or reach a second instance, the
 in-process bus means exactly **one** API instance, and there is no licence file at all (GitHub looks for `LICENSE`), which legally means all
 rights reserved despite the `## Licence` heading below.
+
+### After invites — the web client (Phase 9, part-built)
+
+`clients/web`: TypeScript and React, chosen in §16 Q6. 155 tests, run with `npm test`.
+
+The hard part of this phase is not rendering — it is that a write survives a hard quit and
+arrives exactly once, in order, when the network comes back. So the logic lives in plain
+modules under `src/store` and `src/gate` with every dependency injected, and the two hardest
+done-criteria are **tests, not a demo script**:
+
+- three posts composed with no network, drained against a recording server, arriving in the
+  order typed with exactly three confirmed posts and no duplicates;
+- the same drain interrupted after the first send, the database closed and reopened — which is
+  what a reload does — and the remaining two delivered in order under their original
+  idempotency keys, with the first never re-offered.
+
+Both were checked by breaking them on purpose: making a stalled entry skip instead of stopping
+fails four tests, and draining newest-first fails six.
+
+**Two mirrors of Rust, both guarded.** The capability bitset crosses the wire as a decimal
+string and the gateway's ops cross as bare integers, so the client needs its own copy of each.
+`caps.drift.test.ts` and `protocol.drift.test.ts` parse `caps.rs` and `gate.rs` and fail on any
+disagreement in either direction — verified by removing a capability and by giving one the
+wrong bit. A wrong op number is the worse failure: it misroutes frames rather than erroring.
+
+**Accessibility is a gate, per §14, so it is computed.** `contrast.test.ts` parses
+`tokens.css` and checks all fourteen foreground/background pairs against WCAG 2.2 AA in both
+light and dark — 33 assertions, including a check that the ratio function agrees with WCAG's
+own reference values, so a broken implementation cannot pass everything silently.
+
+**A ninth degraded state.** §13.5's table has eight rows, but §13.2 names three terminal close
+codes and the table supplies copy for only two of them; 4409 had none. It is not folded into
+`access_lost`, which says "kicked, banned, or room deleted" — telling someone they lost access
+when they merely opened the app elsewhere would be false, and the remedy differs. Added as
+`superseded`.
+
+**A correction.** §16 Q6 said the API client would be generated from the `utoipa` OpenAPI
+schema, and §9.2's table said OpenAPI was "generated from the handlers, so it cannot drift".
+Neither was true: there are no `#[utoipa::path]` annotations, no `OpenApi` document and nothing
+served. Wire types are hand-written for the endpoints the client uses, and both claims are
+corrected in the spec.
 
 Also outstanding: the observation session of §7.6 — **128 observations still pending, none
 recorded**. Four were settled from first-party documentation on 2026-12-17 (§0.6 S6–S10)
