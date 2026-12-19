@@ -624,8 +624,14 @@ feature whose failure mode is a security hole rather than a missing convenience:
 
 | Phase | What is missing |
 |---|---|
+| 9 | The web client: local store, persisted outbox, reconnect ladder, the eight degraded states of §13.5, capability-driven affordances. **Stack decided 2026-12-20: TypeScript + React**, with the API client generated from the existing `utoipa` OpenAPI schema. Still depends on §6.2's observations in full. |
+| 10 | Hardening: rate-limit tuning, fuzzing, a 10k-connection load test, backup and PITR drill, retention jobs, an accessibility audit, a threat model. |
 
-| 9–11 | Uploads, the web client, hardening |
+Not tied to a phase, and each stated where it lives in the code rather than only here: there is
+**no notification transport** (the worker records what it would have sent), gateway sessions are
+held **in process** so resume does not survive a restart or reach a second instance, the
+in-process bus means exactly **one** API instance, and there is no licence file at all (GitHub looks for `LICENSE`), which legally means all
+rights reserved despite the `## Licence` heading below.
 
 Also outstanding: the observation session of §7.6 — **128 observations still pending, none
 recorded**. Four were settled from first-party documentation on 2026-12-17 (§0.6 S6–S10)
